@@ -183,8 +183,7 @@ public final class SpannerCqlSessionBuilder
    * configured credentials (or Application Default Credentials) to {@code
    * monitoring.<universeDomain>:443}. Built-in metrics are automatically disabled when using
    * plaintext connections, Spanner Omni, {@code NoCredentials}, a custom {@link
-   * TransportChannelProvider}, the Spanner emulator ({@code SPANNER_EMULATOR_HOST}), or a custom
-   * non-default Spanner endpoint.
+   * TransportChannelProvider}, or a custom non-default Spanner endpoint.
    */
   public SpannerCqlSessionBuilder setBuiltInMetricsEnabled(boolean enableBuiltInMetrics) {
     this.enableBuiltInMetrics = enableBuiltInMetrics;

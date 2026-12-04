@@ -25,6 +25,7 @@ import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
 import com.google.spanner.adapter.v1.DatabaseName;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
+import java.util.function.Function;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,7 +37,6 @@ import org.slf4j.LoggerFactory;
 final class BuiltInMetricsSupport {
 
   static final String ENV_GOOGLE_CLOUD_UNIVERSE_DOMAIN = "GOOGLE_CLOUD_UNIVERSE_DOMAIN";
-  static final String ENV_SPANNER_EMULATOR_HOST = "SPANNER_EMULATOR_HOST";
   static final String DEFAULT_UNIVERSE_DOMAIN = "googleapis.com";
 
   private static final Logger LOG = LoggerFactory.getLogger(BuiltInMetricsSupport.class);
@@ -97,11 +97,6 @@ final class BuiltInMetricsSupport {
     }
     if (channelProvider != null) {
       LOG.warn("Built-in metrics are disabled when a custom TransportChannelProvider is set.");
-      return createNoopRecorder();
-    }
-    String emulatorHost = envProvider.apply(ENV_SPANNER_EMULATOR_HOST);
-    if (!Strings.nullToEmpty(emulatorHost).trim().isEmpty()) {
-      LOG.warn("Built-in metrics are disabled when {} is set.", ENV_SPANNER_EMULATOR_HOST);
       return createNoopRecorder();
     }
     String effectiveUniverse = universeDomain != null ? universeDomain : DEFAULT_UNIVERSE_DOMAIN;
