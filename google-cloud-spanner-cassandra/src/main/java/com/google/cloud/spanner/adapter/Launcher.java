@@ -249,7 +249,11 @@ public class Launcher {
       return new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
     }
     return builtInMetricsProvider.createMetricsRecorder(
-        databaseName.getProject(), databaseName.getInstance(), databaseName.getDatabase());
+        databaseName.getProject(),
+        databaseName.getInstance(),
+        databaseName.getDatabase(),
+        null,
+        null);
   }
 
   private DatabaseName resolveDatabaseName(ListenerConfig config) {

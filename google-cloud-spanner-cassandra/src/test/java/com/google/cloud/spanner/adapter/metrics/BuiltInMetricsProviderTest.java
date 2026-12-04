@@ -30,7 +30,24 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import com.google.api.gax.core.FixedCredentialsProvider;
+import com.google.api.gax.core.GoogleCredentialsProvider;
+import com.google.auth.Credentials;
+import com.google.auth.oauth2.AccessToken;
+import com.google.auth.oauth2.GoogleCredentials;
+import com.google.cloud.NoCredentials;
+import com.google.cloud.monitoring.v3.MetricServiceSettings;
+import com.google.cloud.monitoring.v3.stub.MetricServiceStubSettings;
 import com.google.cloud.opentelemetry.metric.MetricConfiguration;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
@@ -40,6 +57,7 @@ import io.opentelemetry.sdk.metrics.InstrumentType;
 import io.opentelemetry.sdk.metrics.data.AggregationTemporality;
 import io.opentelemetry.sdk.metrics.data.MetricData;
 import io.opentelemetry.sdk.metrics.export.MetricExporter;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -47,6 +65,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
+import org.mockito.MockedStatic;
 
 public class BuiltInMetricsProviderTest {
   @Test
@@ -75,6 +94,99 @@ public class BuiltInMetricsProviderTest {
   }
 
   @Test
+  public void testBuildMetricServiceSettings_defaultGduUniverseAndLazyCredentials()
+      throws Exception {
+    MetricServiceSettings settings =
+        BuiltInMetricsProvider.INSTANCE.buildMetricServiceSettings(null, null);
+
+    assertEquals("monitoring.googleapis.com:443", settings.getEndpoint());
+    assertEquals("googleapis.com", settings.getUniverseDomain());
+    assertTrue(settings.getCredentialsProvider() instanceof GoogleCredentialsProvider);
+    assertEquals(
+        MetricConfiguration.DEFAULT_DEADLINE,
+        settings.createMetricDescriptorSettings().getRetrySettings().getTotalTimeoutDuration());
+    assertEquals(1, settings.createMetricDescriptorSettings().getRetrySettings().getMaxAttempts());
+  }
+
+  @Test
+  public void testBuildMetricServiceSettings_customUniverseDomainDerivesMonitoringEndpoint()
+      throws Exception {
+    MetricServiceSettings settings =
+        BuiltInMetricsProvider.INSTANCE.buildMetricServiceSettings(null, "tpc.example.com");
+
+    assertEquals("monitoring.tpc.example.com:443", settings.getEndpoint());
+    assertEquals("tpc.example.com", settings.getUniverseDomain());
+    assertTrue(settings.getCredentialsProvider() instanceof GoogleCredentialsProvider);
+  }
+
+  @Test
+  public void testBuildMetricServiceSettings_propagatesAndScopesCallerCredentials()
+      throws Exception {
+    GoogleCredentials unscoped = mock(GoogleCredentials.class);
+    GoogleCredentials scoped = mock(GoogleCredentials.class);
+    when(unscoped.createScopedRequired()).thenReturn(true);
+    when(unscoped.createScoped(MetricServiceStubSettings.getDefaultServiceScopes()))
+        .thenReturn(scoped);
+
+    MetricServiceSettings unscopedSettings =
+        BuiltInMetricsProvider.INSTANCE.buildMetricServiceSettings(unscoped, "tpc.example.com");
+    assertTrue(unscopedSettings.getCredentialsProvider() instanceof FixedCredentialsProvider);
+    assertSame(scoped, unscopedSettings.getCredentialsProvider().getCredentials());
+    verify(unscoped, times(1)).createScoped(MetricServiceStubSettings.getDefaultServiceScopes());
+  }
+
+  @Test
+  public void testBuildMetricServiceSettings_preservesAlreadyScopedGoogleCredentials()
+      throws Exception {
+    GoogleCredentials alreadyScoped = mock(GoogleCredentials.class);
+    when(alreadyScoped.createScopedRequired()).thenReturn(false);
+
+    MetricServiceSettings scopedSettings =
+        BuiltInMetricsProvider.INSTANCE.buildMetricServiceSettings(alreadyScoped, null);
+
+    assertTrue(scopedSettings.getCredentialsProvider() instanceof FixedCredentialsProvider);
+    assertSame(alreadyScoped, scopedSettings.getCredentialsProvider().getCredentials());
+    verify(alreadyScoped, never())
+        .createScoped(MetricServiceStubSettings.getDefaultServiceScopes());
+  }
+
+  @Test
+  public void testBuildMetricServiceSettings_preservesCustomCredentials() throws Exception {
+    Credentials customCreds = mock(Credentials.class);
+
+    MetricServiceSettings customSettings =
+        BuiltInMetricsProvider.INSTANCE.buildMetricServiceSettings(customCreds, null);
+
+    assertTrue(customSettings.getCredentialsProvider() instanceof FixedCredentialsProvider);
+    assertSame(customCreds, customSettings.getCredentialsProvider().getCredentials());
+  }
+
+  @Test
+  public void testCreateMetricsRecorder_noCredentialsReturnsNoopRecorder() {
+    BuiltInMetricsProvider provider =
+        new BuiltInMetricsProvider(
+            config -> {
+              throw new AssertionError("Exporter factory must not be called for NoCredentials");
+            },
+            Attributes::empty,
+            200L);
+
+    try (MockedStatic<MetricServiceSettings> mockedSettings =
+        mockStatic(MetricServiceSettings.class, CALLS_REAL_METHODS)) {
+      BuiltInMetricsRecorder recorder =
+          provider.createMetricsRecorder(
+              "test-project", "test-instance", "test-db", NoCredentials.getInstance(), null);
+
+      assertNotNull(recorder);
+      assertNull(recorder.getMeterProvider());
+      recorder.recordOperationCount(1L);
+      recorder.recordOperationLatency(5.0);
+      recorder.close();
+      mockedSettings.verify(MetricServiceSettings::newBuilder, never());
+    }
+  }
+
+  @Test
   public void testCreateMetricsRecorder_perAdapterIsolationAndIdempotentBoundedClose() {
     List<MetricConfiguration> capturedConfigs = new ArrayList<>();
     List<List<MetricData>> exportedByAdapter = new ArrayList<>();
@@ -94,11 +206,12 @@ public class BuiltInMetricsProviderTest {
             },
             100L);
     assertEquals(0, gcpAttributeCalls.get());
+    Credentials creds = mock(Credentials.class);
 
     BuiltInMetricsRecorder recorder1 =
-        provider.createMetricsRecorder("project-1", "instance-1", "db-1");
+        provider.createMetricsRecorder("project-1", "instance-1", "db-1", creds, "tpc.example.com");
     BuiltInMetricsRecorder recorder2 =
-        provider.createMetricsRecorder("project-2", "instance-2", "db-2");
+        provider.createMetricsRecorder("project-2", "instance-2", "db-2", creds, "tpc.example.com");
 
     try {
       assertEquals(1, gcpAttributeCalls.get());
@@ -108,6 +221,12 @@ public class BuiltInMetricsProviderTest {
       assertEquals(2, capturedConfigs.size());
       assertEquals("project-1", capturedConfigs.get(0).getProjectId());
       assertEquals("project-2", capturedConfigs.get(1).getProjectId());
+      for (MetricConfiguration config : capturedConfigs) {
+        assertNotNull(config.getMetricServiceSettings());
+        assertEquals("tpc.example.com", config.getMetricServiceSettings().getUniverseDomain());
+        assertEquals(
+            "monitoring.tpc.example.com:443", config.getMetricServiceSettings().getEndpoint());
+      }
 
       assertEquals("db-1", recorder1.getDefaultAttributes().get(DATABASE_KEY));
       assertEquals("db-2", recorder2.getDefaultAttributes().get(DATABASE_KEY));
@@ -134,6 +253,7 @@ public class BuiltInMetricsProviderTest {
           "instance-2",
           exportedByAdapter.get(1).get(0).getResource().getAttribute(INSTANCE_ID_KEY));
 
+      // Verify close() is idempotent.
       recorder1.close();
       recorder1.close();
       assertEquals(1, shutdownCalls.get());
@@ -150,7 +270,8 @@ public class BuiltInMetricsProviderTest {
         new BuiltInMetricsProvider(
             config -> new StubMetricExporter(blockingShutdownCalls, true), Attributes::empty, 100L);
     BuiltInMetricsRecorder blockingRecorder =
-        blockingProvider.createMetricsRecorder("test-project", "test-instance", "test-db");
+        blockingProvider.createMetricsRecorder(
+            "test-project", "test-instance", "test-db", mock(Credentials.class), null);
 
     long startNanos = System.nanoTime();
     blockingRecorder.close();
@@ -184,7 +305,8 @@ public class BuiltInMetricsProviderTest {
 
     exported.clear();
     BuiltInMetricsRecorder recorder =
-        provider.createMetricsRecorder("test-project", "test-instance", "test-db");
+        provider.createMetricsRecorder(
+            "test-project", "test-instance", "test-db", mock(Credentials.class), null);
     try {
       recorder.recordOperationCount(1L);
       recorder.getMeterProvider().forceFlush().join(5, TimeUnit.SECONDS);
@@ -197,7 +319,7 @@ public class BuiltInMetricsProviderTest {
   }
 
   @Test
-  public void testLegacyGetOrCreateOpenTelemetry_cachesSingleton() {
+  public void testLegacyGetOrCreateOpenTelemetry_cachesSingletonWithoutHardcodedEndpoint() {
     List<MetricConfiguration> capturedConfigs = new ArrayList<>();
     BuiltInMetricsProvider provider =
         new BuiltInMetricsProvider(
@@ -212,6 +334,89 @@ public class BuiltInMetricsProviderTest {
     OpenTelemetry second = provider.getOrCreateOpenTelemetry("test-project", "test-instance");
     assertSame(first, second);
     assertEquals(1, capturedConfigs.size());
+    assertNotNull(capturedConfigs.get(0).getMetricServiceSettings());
+    assertEquals(
+        "monitoring.googleapis.com:443",
+        capturedConfigs.get(0).getMetricServiceSettings().getEndpoint());
+    assertEquals(
+        "googleapis.com", capturedConfigs.get(0).getMetricServiceSettings().getUniverseDomain());
+  }
+
+  @Test
+  public void testCreateMetricsRecorder_settingsIoExceptionReturnsNoopRecorder() throws Exception {
+    MetricServiceSettings.Builder spyBuilder = spy(MetricServiceSettings.newBuilder());
+    doThrow(new IOException("Simulated settings failure")).when(spyBuilder).build();
+
+    BuiltInMetricsProvider failingProvider =
+        new BuiltInMetricsProvider(
+            config -> {
+              throw new AssertionError("Exporter factory must not be called on settings failure");
+            },
+            Attributes::empty,
+            100L);
+
+    try (MockedStatic<MetricServiceSettings> mockedSettings =
+        mockStatic(MetricServiceSettings.class, CALLS_REAL_METHODS)) {
+      mockedSettings.when(MetricServiceSettings::newBuilder).thenReturn(spyBuilder);
+
+      BuiltInMetricsRecorder fallbackRecorder =
+          failingProvider.createMetricsRecorder(
+              "test-project", "test-instance", "test-db", null, null);
+
+      assertNotNull(fallbackRecorder);
+      assertNull(fallbackRecorder.getMeterProvider());
+      fallbackRecorder.close();
+    }
+  }
+
+  @Test
+  public void testLegacyGetOrCreateOpenTelemetry_settingsIoExceptionReturnsUncachedNoop()
+      throws Exception {
+    MetricServiceSettings.Builder spyBuilder = spy(MetricServiceSettings.newBuilder());
+    doThrow(new IOException("Simulated settings failure")).when(spyBuilder).build();
+    AtomicInteger settingsCalls = new AtomicInteger(0);
+
+    BuiltInMetricsProvider failingProvider =
+        new BuiltInMetricsProvider(
+            config -> {
+              throw new AssertionError("Exporter factory must not be called on settings failure");
+            },
+            Attributes::empty,
+            100L);
+
+    try (MockedStatic<MetricServiceSettings> mockedSettings =
+        mockStatic(MetricServiceSettings.class, CALLS_REAL_METHODS)) {
+      mockedSettings
+          .when(MetricServiceSettings::newBuilder)
+          .thenAnswer(
+              invocation -> {
+                settingsCalls.incrementAndGet();
+                return spyBuilder;
+              });
+
+      assertSame(OpenTelemetry.noop(), failingProvider.getOrCreateOpenTelemetry("p", "i"));
+      assertSame(OpenTelemetry.noop(), failingProvider.getOrCreateOpenTelemetry("p", "i"));
+      assertEquals(2, settingsCalls.get());
+      mockedSettings.verify(MetricServiceSettings::newBuilder, times(2));
+    }
+  }
+
+  @Test
+  public void testCreateMetricsRecorder_realInstanceBuildsAndClosesProvider() {
+    Credentials explicitCreds = GoogleCredentials.create(new AccessToken("test-token", null));
+    BuiltInMetricsRecorder recorder =
+        BuiltInMetricsProvider.INSTANCE.createMetricsRecorder(
+            "test-project", "test-instance", "test-db", explicitCreds, "tpc.example.com");
+    try {
+      assertNotNull(recorder);
+      assertNotNull(recorder.getMeterProvider());
+      assertNotNull(recorder.getDefaultAttributes().get(CLIENT_UID_KEY));
+    } finally {
+      long startNanos = System.nanoTime();
+      recorder.close();
+      long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+      assertTrue("Expected bounded close (<= 3000ms), got " + elapsedMs + "ms", elapsedMs <= 3000L);
+    }
   }
 
   @Test
@@ -229,7 +434,9 @@ public class BuiltInMetricsProviderTest {
     IllegalStateException thrown =
         assertThrows(
             IllegalStateException.class,
-            () -> provider.createMetricsRecorder("test-project", "test-instance", "test-db"));
+            () ->
+                provider.createMetricsRecorder(
+                    "test-project", "test-instance", "test-db", mock(Credentials.class), null));
     assertEquals("GCP detection failure", thrown.getMessage());
   }
 

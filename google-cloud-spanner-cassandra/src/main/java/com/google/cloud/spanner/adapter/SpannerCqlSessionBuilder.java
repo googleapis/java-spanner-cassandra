@@ -524,7 +524,11 @@ public final class SpannerCqlSessionBuilder
     BuiltInMetricsRecorder metricsRecorder =
         enableBuiltInMetrics
             ? builtInMetricsProvider.createMetricsRecorder(
-                databaseName.getProject(), databaseName.getInstance(), databaseName.getDatabase())
+                databaseName.getProject(),
+                databaseName.getInstance(),
+                databaseName.getDatabase(),
+                credentials,
+                null)
             : new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
 
     try {

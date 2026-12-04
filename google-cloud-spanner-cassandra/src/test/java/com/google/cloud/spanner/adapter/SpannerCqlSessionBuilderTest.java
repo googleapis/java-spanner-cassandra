@@ -1084,7 +1084,8 @@ public class SpannerCqlSessionBuilderTest {
   public void testCreateAndStartAdapter_closesMetricsRecorderWhenAdapterOptionsFails() {
     BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
     BuiltInMetricsRecorder mockRecorder = mock(BuiltInMetricsRecorder.class);
-    when(mockProvider.createMetricsRecorder(any(), any(), any())).thenReturn(mockRecorder);
+    when(mockProvider.createMetricsRecorder(any(), any(), any(), any(), any()))
+        .thenReturn(mockRecorder);
 
     SpannerCqlSessionBuilder builder =
         new SpannerCqlSessionBuilder(mockProvider)

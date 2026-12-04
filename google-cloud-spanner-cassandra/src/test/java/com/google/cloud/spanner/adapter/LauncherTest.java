@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -75,7 +76,7 @@ public class LauncherTest {
   @Before
   public void setUp() throws IOException {
     lenient()
-        .when(mockMetricsProvider.createMetricsRecorder(any(), any(), any()))
+        .when(mockMetricsProvider.createMetricsRecorder(any(), any(), any(), any(), any()))
         .thenReturn(new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty()));
     launcher = new Launcher(mockAdapterFactory, mockMetricsProvider);
     when(mockAdapterFactory.createAdapter(any())).thenReturn(mockAdapter);
@@ -369,9 +370,9 @@ public class LauncherTest {
     BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
     BuiltInMetricsRecorder failingRecorder = mock(BuiltInMetricsRecorder.class);
     BuiltInMetricsRecorder healthyRecorder = mock(BuiltInMetricsRecorder.class);
-    when(mockProvider.createMetricsRecorder(eq("p"), eq("i"), eq("d1")))
+    when(mockProvider.createMetricsRecorder(eq("p"), eq("i"), eq("d1"), isNull(), isNull()))
         .thenReturn(failingRecorder);
-    when(mockProvider.createMetricsRecorder(eq("p"), eq("i"), eq("d2")))
+    when(mockProvider.createMetricsRecorder(eq("p"), eq("i"), eq("d2"), isNull(), isNull()))
         .thenReturn(healthyRecorder);
 
     Adapter failingAdapter = mock(Adapter.class);
