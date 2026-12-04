@@ -17,6 +17,7 @@ package com.google.cloud.spanner.adapter.metrics;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -28,6 +29,7 @@ import io.opentelemetry.api.metrics.LongCounter;
 import io.opentelemetry.api.metrics.LongCounterBuilder;
 import io.opentelemetry.api.metrics.Meter;
 import io.opentelemetry.api.metrics.MeterBuilder;
+import io.opentelemetry.sdk.metrics.SdkMeterProvider;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -112,5 +114,18 @@ public class BuiltInMetricsRecorderTest {
             .put("status", "OK")
             .build();
     verify(mockOperationCounter).add(count, expectedAttributes);
+  }
+
+  @Test
+  public void close_swallowsRuntimeExceptionFromMeterProviderShutdown() {
+    SdkMeterProvider mockMeterProvider = mock(SdkMeterProvider.class);
+    when(mockMeterProvider.shutdown()).thenThrow(new RuntimeException("shutdown boom"));
+    BuiltInMetricsRecorder recorder =
+        new BuiltInMetricsRecorder(mockOpenTelemetry, defaultAttributes, mockMeterProvider, 100L);
+
+    recorder.close();
+    recorder.close();
+
+    verify(mockMeterProvider, times(1)).shutdown();
   }
 }

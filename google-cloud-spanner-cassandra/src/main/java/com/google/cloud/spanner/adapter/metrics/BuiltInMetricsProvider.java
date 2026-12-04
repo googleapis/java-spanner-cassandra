@@ -26,10 +26,12 @@ import static com.google.cloud.spanner.adapter.metrics.BuiltInMetricsConstant.ME
 import static com.google.cloud.spanner.adapter.metrics.BuiltInMetricsConstant.PROJECT_ID_KEY;
 import static com.google.cloud.spanner.adapter.metrics.BuiltInMetricsConstant.STATUS_KEY;
 
+import com.google.api.core.InternalApi;
 import com.google.api.gax.core.GaxProperties;
 import com.google.cloud.opentelemetry.metric.GoogleCloudMetricExporter;
 import com.google.cloud.opentelemetry.metric.MetricConfiguration;
 import com.google.cloud.opentelemetry.metric.MonitoredResourceDescription;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.hash.HashFunction;
 import com.google.common.hash.Hashing;
@@ -49,92 +51,157 @@ import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /** Collects and publishes current values to Google metrics exporter. */
 public final class BuiltInMetricsProvider {
 
+  @FunctionalInterface
+  interface MetricExporterFactory {
+    MetricExporter create(MetricConfiguration configuration);
+  }
+
   public static BuiltInMetricsProvider INSTANCE = new BuiltInMetricsProvider();
 
   private static final Logger logger = Logger.getLogger(BuiltInMetricsProvider.class.getName());
+  private static final ImmutableSet<String> MONITORED_RESOURCE_LABELS =
+      ImmutableSet.of("project_id", "instance_id", "location", "instance_config", "client_hash");
 
   private static String taskId;
 
+  private final MetricExporterFactory exporterFactory;
+  private final Supplier<Attributes> gcpAttributesSupplier;
+  private final long shutdownTimeoutMillis;
+  private final Object gcpAttributesLock = new Object();
+
+  private volatile Attributes cachedGcpAttributes;
   private OpenTelemetry openTelemetry;
 
-  private BuiltInMetricsProvider() {}
+  private BuiltInMetricsProvider() {
+    this(
+        GoogleCloudMetricExporter::createWithConfiguration,
+        () -> new GCPResourceProvider().getAttributes(),
+        BuiltInMetricsRecorder.DEFAULT_SHUTDOWN_TIMEOUT_MILLIS);
+  }
 
-  public OpenTelemetry getOrCreateOpenTelemetry(String projectId, String instanceId) {
+  @VisibleForTesting
+  BuiltInMetricsProvider(
+      MetricExporterFactory exporterFactory,
+      Supplier<Attributes> gcpAttributesSupplier,
+      long shutdownTimeoutMillis) {
+    this.exporterFactory = exporterFactory;
+    this.gcpAttributesSupplier = gcpAttributesSupplier;
+    this.shutdownTimeoutMillis = shutdownTimeoutMillis;
+  }
+
+  /**
+   * Creates a {@link BuiltInMetricsRecorder} backed by a dedicated per-adapter {@link
+   * SdkMeterProvider}.
+   *
+   * <p>Each adapter receives a fresh {@code client_uid} and derived {@code client_hash} so parallel
+   * adapters in the same JVM never collide on Cloud Monitoring time series.
+   */
+  @InternalApi
+  public BuiltInMetricsRecorder createMetricsRecorder(
+      String projectId, String instanceId, String databaseId) {
+    String clientUid = generateUniqueTaskValue();
+    SdkMeterProvider sdkMeterProvider = buildSdkMeterProvider(projectId, instanceId, clientUid);
+    OpenTelemetry adapterOpenTelemetry =
+        OpenTelemetrySdk.builder().setMeterProvider(sdkMeterProvider).build();
+    Attributes defaultAttributes = createDefaultAttributes(databaseId, clientUid);
+    return new BuiltInMetricsRecorder(
+        adapterOpenTelemetry, defaultAttributes, sdkMeterProvider, shutdownTimeoutMillis);
+  }
+
+  /** Legacy singleton factory retained for binary compatibility. */
+  public synchronized OpenTelemetry getOrCreateOpenTelemetry(String projectId, String instanceId) {
     if (this.openTelemetry != null) {
       return this.openTelemetry;
     }
 
-    SdkMeterProviderBuilder sdkMeterProviderBuilder = SdkMeterProvider.builder();
-
-    MonitoredResourceDescription monitoredResourceDescription =
-        new MonitoredResourceDescription(
-            BuiltInMetricsConstant.SPANNER_RESOURCE_TYPE,
-            ImmutableSet.of(
-                "project_id", "instance_id", "location", "instance_config", "client_hash"));
-
-    MetricExporter metricExporter =
-        GoogleCloudMetricExporter.createWithConfiguration(
-            MetricConfiguration.builder()
-                .setProjectId(projectId)
-                .setMonitoredResourceDescription(monitoredResourceDescription)
-                .setInstrumentationLibraryLabelsEnabled(false)
-                .setMetricServiceEndpoint("monitoring.googleapis.com:443")
-                .setPrefix(BuiltInMetricsConstant.METER_NAME)
-                .setUseServiceTimeSeries(true)
-                .setResourceAttributesFilter(MetricConfiguration.NO_RESOURCE_ATTRIBUTES)
-                .build());
-
-    GCPResourceProvider gcpResourceProvider = new GCPResourceProvider();
-
-    sdkMeterProviderBuilder
-        .registerMetricReader(
-            PeriodicMetricReader.builder(metricExporter)
-                .setInterval(java.time.Duration.ofSeconds(60))
-                .build())
-        .addResource(
-            Resource.create(
-                createResourceAttributes(
-                    projectId, instanceId, gcpResourceProvider.getAttributes())));
-
-    // Register built-in metrics.
-    BuiltInMetricsConstant.getAllViews().forEach(sdkMeterProviderBuilder::registerView);
-
-    SdkMeterProvider sdkMeterProvider = sdkMeterProviderBuilder.build();
+    // Seed with getDefaultTaskValue() so legacy createDefaultAttributes(databaseId) preserves
+    // client_hash == generateClientHash(client_uid).
+    SdkMeterProvider sdkMeterProvider =
+        buildSdkMeterProvider(projectId, instanceId, getDefaultTaskValue());
     this.openTelemetry = OpenTelemetrySdk.builder().setMeterProvider(sdkMeterProvider).build();
     Runtime.getRuntime().addShutdownHook(new Thread(sdkMeterProvider::close));
     return this.openTelemetry;
   }
 
-  Attributes createResourceAttributes(
-      String projectId, String instanceId, Attributes detectedAttributes) {
+  public Attributes createDefaultAttributes(String databaseId) {
+    return createDefaultAttributes(databaseId, getDefaultTaskValue());
+  }
+
+  private Attributes createResourceAttributes(
+      String projectId, String instanceId, Attributes detectedAttributes, String clientUid) {
     AttributesBuilder attributesBuilder =
         Attributes.builder()
             .put(PROJECT_ID_KEY.getKey(), projectId)
             .put(INSTANCE_CONFIG_ID_KEY.getKey(), "unknown")
-            .put(CLIENT_HASH_KEY.getKey(), generateClientHash(getDefaultTaskValue()))
+            .put(CLIENT_HASH_KEY.getKey(), generateClientHash(clientUid))
             .put(INSTANCE_ID_KEY.getKey(), instanceId)
             .put(LOCATION_ID_KEY.getKey(), detectClientLocation(detectedAttributes))
             .put("gcp.resource_type", BuiltInMetricsConstant.SPANNER_RESOURCE_TYPE);
     return attributesBuilder.build();
   }
 
-  public Attributes createDefaultAttributes(String databaseId) {
-    AttributesBuilder defaultAttributesBuilder =
-        Attributes.builder()
-            .put(DATABASE_KEY.getKey(), databaseId)
-            .put(
-                CLIENT_NAME_KEY.getKey(),
-                "spanner-cassandra-java/" + GaxProperties.getLibraryVersion(getClass()))
-            .put(CLIENT_UID_KEY.getKey(), getDefaultTaskValue())
-            .put(METHOD_KEY.getKey(), "Adapter.AdaptMessage")
-            .put(STATUS_KEY.getKey(), "OK");
-    return defaultAttributesBuilder.build();
+  private Attributes createDefaultAttributes(String databaseId, String clientUid) {
+    return Attributes.builder()
+        .put(DATABASE_KEY.getKey(), databaseId)
+        .put(
+            CLIENT_NAME_KEY.getKey(),
+            "spanner-cassandra-java/" + GaxProperties.getLibraryVersion(getClass()))
+        .put(CLIENT_UID_KEY.getKey(), clientUid)
+        .put(METHOD_KEY.getKey(), "Adapter.AdaptMessage")
+        .put(STATUS_KEY.getKey(), "OK")
+        .build();
+  }
+
+  private SdkMeterProvider buildSdkMeterProvider(
+      String projectId, String instanceId, String clientUid) {
+    MonitoredResourceDescription monitoredResourceDescription =
+        new MonitoredResourceDescription(
+            BuiltInMetricsConstant.SPANNER_RESOURCE_TYPE, MONITORED_RESOURCE_LABELS);
+
+    MetricConfiguration metricConfiguration =
+        MetricConfiguration.builder()
+            .setProjectId(projectId)
+            .setMonitoredResourceDescription(monitoredResourceDescription)
+            .setInstrumentationLibraryLabelsEnabled(false)
+            .setMetricServiceEndpoint("monitoring.googleapis.com:443")
+            .setPrefix(BuiltInMetricsConstant.METER_NAME)
+            .setUseServiceTimeSeries(true)
+            .setResourceAttributesFilter(MetricConfiguration.NO_RESOURCE_ATTRIBUTES)
+            .build();
+
+    // Evaluate GCP attributes before creating the exporter and periodic reader so a detection
+    // failure cannot leak a started PeriodicMetricReader daemon thread.
+    Attributes gcpAttributes = getOrDetectGcpAttributes();
+    MetricExporter metricExporter = exporterFactory.create(metricConfiguration);
+
+    SdkMeterProviderBuilder sdkMeterProviderBuilder =
+        SdkMeterProvider.builder()
+            .registerMetricReader(
+                PeriodicMetricReader.builder(metricExporter)
+                    .setInterval(java.time.Duration.ofSeconds(60))
+                    .build())
+            .addResource(
+                Resource.create(
+                    createResourceAttributes(projectId, instanceId, gcpAttributes, clientUid)));
+
+    BuiltInMetricsConstant.getAllViews().forEach(sdkMeterProviderBuilder::registerView);
+    return sdkMeterProviderBuilder.build();
+  }
+
+  private Attributes getOrDetectGcpAttributes() {
+    synchronized (gcpAttributesLock) {
+      if (cachedGcpAttributes == null) {
+        cachedGcpAttributes = gcpAttributesSupplier.get();
+      }
+      return cachedGcpAttributes;
+    }
   }
 
   /**
@@ -186,20 +253,23 @@ public final class BuiltInMetricsProvider {
    *
    * @return A unique identifier string in the format UUID@PID@hostname
    */
-  private static String getDefaultTaskValue() {
+  private static synchronized String getDefaultTaskValue() {
     if (taskId == null) {
-      String identifier = UUID.randomUUID().toString();
-      String pid = getProcessId();
-
-      try {
-        String hostname = InetAddress.getLocalHost().getHostName();
-        taskId = identifier + "@" + pid + "@" + hostname;
-      } catch (UnknownHostException e) {
-        logger.log(Level.INFO, "Unable to get the hostname.", e);
-        taskId = identifier + "@" + pid + "@localhost";
-      }
+      taskId = generateUniqueTaskValue();
     }
     return taskId;
+  }
+
+  private static String generateUniqueTaskValue() {
+    String identifier = UUID.randomUUID().toString();
+    String pid = getProcessId();
+    try {
+      String hostname = InetAddress.getLocalHost().getHostName();
+      return identifier + "@" + pid + "@" + hostname;
+    } catch (UnknownHostException e) {
+      logger.log(Level.INFO, "Unable to get the hostname.", e);
+      return identifier + "@" + pid + "@localhost";
+    }
   }
 
   private static String getProcessId() {

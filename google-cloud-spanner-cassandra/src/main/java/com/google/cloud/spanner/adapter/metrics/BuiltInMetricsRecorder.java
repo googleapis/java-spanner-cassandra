@@ -15,19 +15,34 @@ limitations under the License.
 */
 package com.google.cloud.spanner.adapter.metrics;
 
+import com.google.api.core.InternalApi;
 import com.google.api.gax.core.GaxProperties;
+import com.google.common.annotations.VisibleForTesting;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.metrics.DoubleHistogram;
 import io.opentelemetry.api.metrics.LongCounter;
 import io.opentelemetry.api.metrics.Meter;
+import io.opentelemetry.sdk.common.CompletableResultCode;
+import io.opentelemetry.sdk.metrics.SdkMeterProvider;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import javax.annotation.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-/** Implementation for recording built in metrics. */
+/** Implementation for recording built-in metrics. */
 public final class BuiltInMetricsRecorder {
+
+  static final long DEFAULT_SHUTDOWN_TIMEOUT_MILLIS = 2000L;
+  private static final Logger LOG = LoggerFactory.getLogger(BuiltInMetricsRecorder.class);
 
   private final LongCounter operationCountRecorder;
   private final DoubleHistogram operationLatencyRecorder;
   private final Attributes defaultAttr;
+  @Nullable private final SdkMeterProvider meterProvider;
+  private final long shutdownTimeoutMillis;
+  private final AtomicBoolean closed = new AtomicBoolean(false);
 
   /**
    * Creates the following instruments for the following metrics:
@@ -38,9 +53,17 @@ public final class BuiltInMetricsRecorder {
    * </ul>
    *
    * @param openTelemetry OpenTelemetry instance
-   * @param defaultAttr Default attibutes
+   * @param defaultAttr Default attributes
    */
   public BuiltInMetricsRecorder(OpenTelemetry openTelemetry, Attributes defaultAttr) {
+    this(openTelemetry, defaultAttr, null, DEFAULT_SHUTDOWN_TIMEOUT_MILLIS);
+  }
+
+  BuiltInMetricsRecorder(
+      OpenTelemetry openTelemetry,
+      Attributes defaultAttr,
+      @Nullable SdkMeterProvider meterProvider,
+      long shutdownTimeoutMillis) {
     Meter meter =
         openTelemetry
             .meterBuilder(BuiltInMetricsConstant.SPANNER_METER_NAME)
@@ -67,6 +90,8 @@ public final class BuiltInMetricsRecorder {
             .setUnit("1")
             .build();
     this.defaultAttr = defaultAttr;
+    this.meterProvider = meterProvider;
+    this.shutdownTimeoutMillis = shutdownTimeoutMillis;
   }
 
   public void recordOperationLatency(double operationLatency) {
@@ -75,5 +100,40 @@ public final class BuiltInMetricsRecorder {
 
   public void recordOperationCount(long count) {
     operationCountRecorder.add(count, defaultAttr);
+  }
+
+  /**
+   * Idempotently flushes and shuts down the adapter-owned {@link SdkMeterProvider}, if any, bounded
+   * to the configured shutdown timeout so adapter stop cannot hang on unreachable monitoring
+   * endpoints.
+   */
+  @InternalApi
+  public void close() {
+    if (meterProvider == null || !closed.compareAndSet(false, true)) {
+      return;
+    }
+    try {
+      CompletableResultCode result =
+          meterProvider.shutdown().join(shutdownTimeoutMillis, TimeUnit.MILLISECONDS);
+      if (!result.isSuccess()) {
+        LOG.warn(
+            "Timed out or failed while shutting down built-in metrics SdkMeterProvider within"
+                + " {} ms.",
+            shutdownTimeoutMillis);
+      }
+    } catch (RuntimeException e) {
+      LOG.warn("Failed to shut down built-in metrics SdkMeterProvider: {}", e.getMessage(), e);
+    }
+  }
+
+  @VisibleForTesting
+  Attributes getDefaultAttributes() {
+    return defaultAttr;
+  }
+
+  @VisibleForTesting
+  @Nullable
+  SdkMeterProvider getMeterProvider() {
+    return meterProvider;
   }
 }

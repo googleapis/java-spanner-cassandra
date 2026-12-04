@@ -23,6 +23,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -33,6 +35,10 @@ import com.google.cloud.spanner.adapter.configs.GlobalClientConfigs;
 import com.google.cloud.spanner.adapter.configs.ListenerConfigs;
 import com.google.cloud.spanner.adapter.configs.SpannerConfigs;
 import com.google.cloud.spanner.adapter.configs.UserConfigs;
+import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsProvider;
+import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.Attributes;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -59,6 +65,7 @@ public class LauncherTest {
   @Mock private Launcher.AdapterFactory mockAdapterFactory;
   @Mock private Adapter mockAdapter;
   @Mock private HealthCheckServer mockHealthCheckServer;
+  @Mock private BuiltInMetricsProvider mockMetricsProvider;
   @Captor private ArgumentCaptor<Thread> shutdownHookCaptor;
   @Captor private ArgumentCaptor<AdapterOptions> adapterOptionsCaptor;
 
@@ -67,7 +74,10 @@ public class LauncherTest {
 
   @Before
   public void setUp() throws IOException {
-    launcher = new Launcher(mockAdapterFactory);
+    lenient()
+        .when(mockMetricsProvider.createMetricsRecorder(any(), any(), any()))
+        .thenReturn(new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty()));
+    launcher = new Launcher(mockAdapterFactory, mockMetricsProvider);
     when(mockAdapterFactory.createAdapter(any())).thenReturn(mockAdapter);
     when(mockAdapterFactory.createHealthCheckServer(any(), anyInt()))
         .thenReturn(mockHealthCheckServer);
@@ -350,5 +360,49 @@ public class LauncherTest {
       mockedLauncher.verify(() -> Launcher.warnIfNonLoopback(wildcard, "listener"));
       mockedLauncher.verify(() -> Launcher.warnIfNonLoopback(wildcard, "health check server"));
     }
+  }
+
+  @Test
+  public void
+      testRun_partialListenerFailure_closesFailedRecorderStopsOtherListenersAndPreservesError()
+          throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    BuiltInMetricsRecorder failingRecorder = mock(BuiltInMetricsRecorder.class);
+    BuiltInMetricsRecorder healthyRecorder = mock(BuiltInMetricsRecorder.class);
+    when(mockProvider.createMetricsRecorder(eq("p"), eq("i"), eq("d1")))
+        .thenReturn(failingRecorder);
+    when(mockProvider.createMetricsRecorder(eq("p"), eq("i"), eq("d2")))
+        .thenReturn(healthyRecorder);
+
+    Adapter failingAdapter = mock(Adapter.class);
+    Adapter healthyAdapter = mock(Adapter.class);
+    doThrow(new RuntimeException("listener1 start failed")).when(failingAdapter).start();
+    doThrow(new IllegalStateException("Adapter was never started!")).when(failingAdapter).stop();
+    when(mockAdapterFactory.createAdapter(any())).thenReturn(failingAdapter, healthyAdapter);
+
+    Launcher customLauncher = new Launcher(mockAdapterFactory, mockProvider);
+    UserConfigs userConfigs =
+        new UserConfigs(
+            new GlobalClientConfigs(null, true, null),
+            Arrays.asList(
+                new ListenerConfigs(
+                    "listener_1",
+                    "127.0.0.1",
+                    9042,
+                    new SpannerConfigs("projects/p/instances/i/databases/d1", 4, null)),
+                new ListenerConfigs(
+                    "listener_2",
+                    "127.0.0.1",
+                    9043,
+                    new SpannerConfigs("projects/p/instances/i/databases/d2", 4, null))));
+
+    IllegalStateException thrown =
+        assertThrows(
+            IllegalStateException.class,
+            () -> customLauncher.run(LauncherConfig.fromUserConfigs(userConfigs)));
+
+    assertThat(thrown.getMessage()).contains("One or more adapters failed to start");
+    verify(failingRecorder, times(1)).close();
+    verify(healthyAdapter, times(1)).stop();
   }
 }

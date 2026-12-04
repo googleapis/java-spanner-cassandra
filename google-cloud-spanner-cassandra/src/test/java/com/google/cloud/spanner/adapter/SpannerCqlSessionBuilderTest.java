@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -48,6 +49,8 @@ import com.google.api.gax.grpc.GrpcTransportChannel;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.spanner.adapter.SpannerCqlSessionBuilder.InstanceType;
+import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsProvider;
+import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
 import com.google.spanner.adapter.v1.AdapterClient;
 import com.google.spanner.adapter.v1.AdapterSettings;
 import com.google.spanner.adapter.v1.CreateSessionRequest;
@@ -1075,6 +1078,23 @@ public class SpannerCqlSessionBuilderTest {
     doThrow(new IllegalStateException("not started")).when(failingRuntimeAdapter).stop();
     SpannerCqlSessionBuilder.stopAdapterQuietly(failingRuntimeAdapter);
     verify(failingRuntimeAdapter).stop();
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_closesMetricsRecorderWhenAdapterOptionsFails() {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    BuiltInMetricsRecorder mockRecorder = mock(BuiltInMetricsRecorder.class);
+    when(mockProvider.createMetricsRecorder(any(), any(), any())).thenReturn(mockRecorder);
+
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setBuiltInMetricsEnabled(true);
+
+    NullPointerException thrown =
+        assertThrows(NullPointerException.class, builder::createAndStartAdapter);
+    assertThat(thrown.getMessage()).contains("inetAddress");
+    verify(mockRecorder, times(1)).close();
   }
 
   private static DefaultNode registerSingleContactPoint(

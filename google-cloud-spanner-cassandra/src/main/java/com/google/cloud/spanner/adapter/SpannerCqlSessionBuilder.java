@@ -35,6 +35,7 @@ import com.google.common.base.Strings;
 import com.google.common.net.HostAndPort;
 import com.google.spanner.adapter.v1.DatabaseName;
 import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.Attributes;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -71,7 +72,7 @@ public final class SpannerCqlSessionBuilder
   }
 
   private static final Logger LOG = LoggerFactory.getLogger(SpannerCqlSessionBuilder.class);
-  private final BuiltInMetricsProvider builtInMetricsProvider = BuiltInMetricsProvider.INSTANCE;
+  private final BuiltInMetricsProvider builtInMetricsProvider;
   private static final int DEFAULT_PORT = 0;
   private static final int DEFAULT_NUM_GRPC_CHANNELS = 4;
   private static final int LARGEST_MAX_COMMIT_DELAY_MILLIS = 500;
@@ -100,6 +101,15 @@ public final class SpannerCqlSessionBuilder
   private InstanceType instanceType = InstanceType.CLOUD;
   private String clientCertPath = null;
   private String clientKeyPath = null;
+
+  public SpannerCqlSessionBuilder() {
+    this(BuiltInMetricsProvider.INSTANCE);
+  }
+
+  @VisibleForTesting
+  SpannerCqlSessionBuilder(BuiltInMetricsProvider builtInMetricsProvider) {
+    this.builtInMetricsProvider = builtInMetricsProvider;
+  }
 
   /**
    * Wraps the default CQL session with a SpannerCqlSession instance.
@@ -511,40 +521,41 @@ public final class SpannerCqlSessionBuilder
       databaseUri = DatabaseName.of(SPANNER_OMNI_ID, SPANNER_OMNI_ID, databaseUri).toString();
     }
     DatabaseName databaseName = DatabaseName.parse(databaseUri);
-    OpenTelemetry openTelemetry =
-        enableBuiltInMetrics
-            ? builtInMetricsProvider.getOrCreateOpenTelemetry(
-                databaseName.getProject(), databaseName.getInstance())
-            : OpenTelemetry.noop();
     BuiltInMetricsRecorder metricsRecorder =
-        new BuiltInMetricsRecorder(
-            openTelemetry,
-            builtInMetricsProvider.createDefaultAttributes(databaseName.getDatabase()));
+        enableBuiltInMetrics
+            ? builtInMetricsProvider.createMetricsRecorder(
+                databaseName.getProject(), databaseName.getInstance(), databaseName.getDatabase())
+            : new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
 
-    AdapterOptions adapterOptions =
-        AdapterOptions.newBuilder()
-            .spannerEndpoint(host)
-            .tcpPort(port)
-            .inetAddress(iNetAddress)
-            .databaseUri(databaseUri)
-            .numGrpcChannels(numGrpcChannels)
-            .channelProvider(channelProvider)
-            .credentials(credentials)
-            .maxCommitDelay(maxCommitDelay.orElse(null))
-            .metricsRecorder(metricsRecorder)
-            .useVirtualThreads(useVirtualThreads)
-            .usePlainText(usePlainText)
-            .setInstanceType(instanceType)
-            .useClientCert(clientCertPath, clientKeyPath)
-            .build();
-    adapter = new Adapter(adapterOptions);
-    adapter.start();
-    int boundPort = adapter.getBoundPort();
-    if (!configContactPointProvided && (programmaticContactPoints.isEmpty() || port == 0)) {
-      registeredAdapterEndPoint =
-          new DefaultEndPoint(new InetSocketAddress(iNetAddress, boundPort));
-      programmaticContactPoints.clear();
-      programmaticContactPoints.add(registeredAdapterEndPoint);
+    try {
+      AdapterOptions adapterOptions =
+          AdapterOptions.newBuilder()
+              .spannerEndpoint(host)
+              .tcpPort(port)
+              .inetAddress(iNetAddress)
+              .databaseUri(databaseUri)
+              .numGrpcChannels(numGrpcChannels)
+              .channelProvider(channelProvider)
+              .credentials(credentials)
+              .maxCommitDelay(maxCommitDelay.orElse(null))
+              .metricsRecorder(metricsRecorder)
+              .useVirtualThreads(useVirtualThreads)
+              .usePlainText(usePlainText)
+              .setInstanceType(instanceType)
+              .useClientCert(clientCertPath, clientKeyPath)
+              .build();
+      adapter = new Adapter(adapterOptions);
+      adapter.start();
+      int boundPort = adapter.getBoundPort();
+      if (!configContactPointProvided && (programmaticContactPoints.isEmpty() || port == 0)) {
+        registeredAdapterEndPoint =
+            new DefaultEndPoint(new InetSocketAddress(iNetAddress, boundPort));
+        programmaticContactPoints.clear();
+        programmaticContactPoints.add(registeredAdapterEndPoint);
+      }
+    } catch (Throwable t) {
+      metricsRecorder.close();
+      throw t;
     }
   }
 

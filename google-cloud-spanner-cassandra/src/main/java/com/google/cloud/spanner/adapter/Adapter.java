@@ -29,6 +29,7 @@ import com.google.auth.Credentials;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.NoCredentials;
 import com.google.cloud.spanner.adapter.SpannerCqlSessionBuilder.InstanceType;
+import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
@@ -195,6 +196,7 @@ final class Adapter {
       LOG.info("Adapter started for database '{}'.", options.getDatabaseUri());
 
     } catch (IOException | RuntimeException e) {
+      closeMetricsRecorderQuietly();
       throw new AdapterStartException(e);
     }
   }
@@ -209,10 +211,21 @@ final class Adapter {
     if (!started) {
       throw new IllegalStateException("Adapter was never started!");
     }
-    executor.shutdownNow();
-    adapterClient.close();
-    serverSocket.close();
+    try {
+      executor.shutdownNow();
+      adapterClient.close();
+      serverSocket.close();
+    } finally {
+      closeMetricsRecorderQuietly();
+    }
     LOG.info("Adapter stopped.");
+  }
+
+  private void closeMetricsRecorderQuietly() {
+    BuiltInMetricsRecorder recorder = options.getMetricsRecorder();
+    if (recorder != null) {
+      recorder.close();
+    }
   }
 
   /**

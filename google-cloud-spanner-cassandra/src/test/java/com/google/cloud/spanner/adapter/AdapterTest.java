@@ -18,7 +18,9 @@ package com.google.cloud.spanner.adapter;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
@@ -27,10 +29,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
 import com.google.spanner.adapter.v1.AdapterClient;
 import com.google.spanner.adapter.v1.AdapterSettings;
 import com.google.spanner.adapter.v1.CreateSessionRequest;
 import com.google.spanner.adapter.v1.Session;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.UnknownHostException;
@@ -107,5 +111,70 @@ public final class AdapterTest {
   public void stopWithoutStart() {
     // Adapter is in the not-started state.
     assertThrows(IllegalStateException.class, adapter::stop);
+  }
+
+  @Test
+  public void stopWithThrowingSocketCloseStillClosesMetricsRecorder() throws Exception {
+    BuiltInMetricsRecorder mockRecorderOnStop = mock(BuiltInMetricsRecorder.class);
+
+    try (MockedConstruction<ServerSocket> mockedSockets =
+            mockConstruction(
+                ServerSocket.class,
+                (mock, context) -> {
+                  when(mock.getLocalPort()).thenReturn(TEST_PORT);
+                  doThrow(new IOException("socket close failure")).when(mock).close();
+                });
+        MockedStatic<Executors> mockedExecutors = mockStatic(Executors.class);
+        MockedStatic<AdapterClient> mockedStaticAdapterClient = mockStatic(AdapterClient.class);
+        MockedStatic<GoogleCredentials> mockedGoogleCredentials =
+            mockStatic(GoogleCredentials.class)) {
+      AdapterClient mockAdapterClient = mock(AdapterClient.class);
+      mockedGoogleCredentials.when(GoogleCredentials::getApplicationDefault).thenReturn(null);
+      mockedStaticAdapterClient
+          .when(() -> AdapterClient.create(any(AdapterSettings.class)))
+          .thenReturn(mockAdapterClient);
+      when(mockAdapterClient.createSession(any())).thenReturn(mock(Session.class));
+      mockedExecutors.when(Executors::newCachedThreadPool).thenReturn(mock(ExecutorService.class));
+
+      Adapter adapterWithRecorder =
+          new Adapter(
+              new AdapterOptions.Builder()
+                  .spannerEndpoint(TEST_HOST)
+                  .tcpPort(TEST_PORT)
+                  .databaseUri(TEST_DATABASE_URI)
+                  .inetAddress(inetAddress)
+                  .metricsRecorder(mockRecorderOnStop)
+                  .build());
+      adapterWithRecorder.start();
+      IOException stopException = assertThrows(IOException.class, adapterWithRecorder::stop);
+      assertTrue(stopException.getMessage().contains("socket close failure"));
+      verify(mockRecorderOnStop, times(1)).close();
+    }
+  }
+
+  @Test
+  public void failedStartClosesMetricsRecorder() {
+    BuiltInMetricsRecorder mockRecorderOnFail = mock(BuiltInMetricsRecorder.class);
+
+    try (MockedStatic<AdapterClient> mockedStaticAdapterClient = mockStatic(AdapterClient.class);
+        MockedStatic<GoogleCredentials> mockedGoogleCredentials =
+            mockStatic(GoogleCredentials.class)) {
+      mockedGoogleCredentials.when(GoogleCredentials::getApplicationDefault).thenReturn(null);
+      mockedStaticAdapterClient
+          .when(() -> AdapterClient.create(any(AdapterSettings.class)))
+          .thenThrow(new IOException("client create failure"));
+      Adapter failingAdapter =
+          new Adapter(
+              new AdapterOptions.Builder()
+                  .spannerEndpoint(TEST_HOST)
+                  .tcpPort(TEST_PORT)
+                  .databaseUri(TEST_DATABASE_URI)
+                  .inetAddress(inetAddress)
+                  .metricsRecorder(mockRecorderOnFail)
+                  .build());
+      RuntimeException startException = assertThrows(RuntimeException.class, failingAdapter::start);
+      assertTrue(startException.getMessage().contains("Failed to start the adapter."));
+      verify(mockRecorderOnFail, times(1)).close();
+    }
   }
 }

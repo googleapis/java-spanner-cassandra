@@ -18,8 +18,10 @@ package com.google.cloud.spanner.adapter;
 
 import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsProvider;
 import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.spanner.adapter.v1.DatabaseName;
 import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.Attributes;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.time.Duration;
@@ -96,11 +98,9 @@ import org.slf4j.LoggerFactory;
  */
 public class Launcher {
   private static final Logger LOG = LoggerFactory.getLogger(Launcher.class);
-  private static final BuiltInMetricsProvider builtInMetricsProvider =
-      BuiltInMetricsProvider.INSTANCE;
-
   private static final String SPANNER_OMNI_ID = "default";
   private final AdapterFactory adapterFactory;
+  private final BuiltInMetricsProvider builtInMetricsProvider;
   private final List<Adapter> adapters = new ArrayList<>();
   private HealthCheckServer healthCheckServer;
 
@@ -124,7 +124,13 @@ public class Launcher {
   }
 
   public Launcher(AdapterFactory adapterFactory) {
+    this(adapterFactory, BuiltInMetricsProvider.INSTANCE);
+  }
+
+  @VisibleForTesting
+  Launcher(AdapterFactory adapterFactory, BuiltInMetricsProvider builtInMetricsProvider) {
     this.adapterFactory = adapterFactory;
+    this.builtInMetricsProvider = builtInMetricsProvider;
   }
 
   public static void main(String[] args) throws Exception {
@@ -205,7 +211,7 @@ public class Launcher {
         adapter -> {
           try {
             adapter.stop();
-          } catch (IOException e) {
+          } catch (Exception e) {
             LOG.warn("Error while stopping Adapter: " + e.getMessage());
           }
         });
@@ -239,13 +245,11 @@ public class Launcher {
 
   private BuiltInMetricsRecorder createMetricsRecorder(
       boolean enableBuiltInMetrics, DatabaseName databaseName) {
-    final OpenTelemetry openTelemetry =
-        enableBuiltInMetrics
-            ? builtInMetricsProvider.getOrCreateOpenTelemetry(
-                databaseName.getProject(), databaseName.getInstance())
-            : OpenTelemetry.noop();
-    return new BuiltInMetricsRecorder(
-        openTelemetry, builtInMetricsProvider.createDefaultAttributes(databaseName.getDatabase()));
+    if (!enableBuiltInMetrics) {
+      return new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
+    }
+    return builtInMetricsProvider.createMetricsRecorder(
+        databaseName.getProject(), databaseName.getInstance(), databaseName.getDatabase());
   }
 
   private DatabaseName resolveDatabaseName(ListenerConfig config) {
@@ -279,11 +283,16 @@ public class Launcher {
     final DatabaseName databaseName = resolveDatabaseName(config);
     final BuiltInMetricsRecorder metricsRecorder =
         createMetricsRecorder(config.isEnableBuiltInMetrics(), databaseName);
-    final AdapterOptions options = buildAdapterOptions(config, metricsRecorder);
+    try {
+      final AdapterOptions options = buildAdapterOptions(config, metricsRecorder);
 
-    final Adapter adapter = adapterFactory.createAdapter(options);
-    adapters.add(adapter);
-    adapter.start();
+      final Adapter adapter = adapterFactory.createAdapter(options);
+      adapters.add(adapter);
+      adapter.start();
+    } catch (Throwable t) {
+      metricsRecorder.close();
+      throw t;
+    }
   }
 
   /**
