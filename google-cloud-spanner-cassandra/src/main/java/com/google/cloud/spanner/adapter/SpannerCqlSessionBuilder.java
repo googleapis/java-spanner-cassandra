@@ -563,8 +563,7 @@ public final class SpannerCqlSessionBuilder
             resolvedUniverseDomain,
             usePlainText,
             instanceType,
-            channelProvider,
-            envProvider);
+            channelProvider);
 
     try {
       AdapterOptions adapterOptions =

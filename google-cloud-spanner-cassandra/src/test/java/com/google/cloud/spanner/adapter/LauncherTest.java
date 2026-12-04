@@ -580,6 +580,9 @@ public class LauncherTest {
     assertThat(adapterOptionsCaptor.getValue().getMetricsRecorder()).isSameInstanceAs(stubRecorder);
   }
 
+  // This adapter does not currently read SPANNER_EMULATOR_HOST, so it still targets default
+  // production Spanner and keeps built-in metrics enabled when that env var is set. If
+  // SPANNER_EMULATOR_HOST support is ever added, disable built-in metrics for emulator connections.
   @Test
   public void testRun_universeDomainFromEnv_routesAdapterAndMetrics() throws Exception {
     BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
@@ -641,7 +644,12 @@ public class LauncherTest {
 
     customLauncher.run(LauncherConfig.fromProperties(properties));
 
-    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+    ArgumentCaptor<AdapterOptions> optionsCaptor = ArgumentCaptor.forClass(AdapterOptions.class);
+    verify(mockAdapterFactory).createAdapter(optionsCaptor.capture());
+    assertThat(optionsCaptor.getValue().getSpannerEndpoint())
+        .isEqualTo("spanner.googleapis.com:443");
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(eq("p"), eq("i"), eq("d"), isNull(), isNull());
   }
 
   @Test

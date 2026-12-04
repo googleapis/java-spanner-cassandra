@@ -294,8 +294,7 @@ public class Launcher {
             resolvedUniverseDomain,
             config.usePlainText(),
             config.getInstanceType(),
-            null,
-            envProvider);
+            null);
     try {
       final AdapterOptions options =
           buildAdapterOptions(config, metricsRecorder, resolvedUniverseDomain);

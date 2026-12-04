@@ -22,11 +22,9 @@ import com.google.cloud.NoCredentials;
 import com.google.cloud.spanner.adapter.SpannerCqlSessionBuilder.InstanceType;
 import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsProvider;
 import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
-import com.google.common.base.Strings;
 import com.google.spanner.adapter.v1.DatabaseName;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
-import java.util.function.Function;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,8 +79,7 @@ final class BuiltInMetricsSupport {
       @Nullable String universeDomain,
       boolean usePlainText,
       InstanceType instanceType,
-      @Nullable TransportChannelProvider channelProvider,
-      Function<String, String> envProvider) {
+      @Nullable TransportChannelProvider channelProvider) {
     if (!enabled) {
       return createNoopRecorder();
     }
