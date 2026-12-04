@@ -45,6 +45,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.After;
@@ -78,7 +79,9 @@ public class LauncherTest {
     lenient()
         .when(mockMetricsProvider.createMetricsRecorder(any(), any(), any(), any(), any()))
         .thenReturn(new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty()));
-    launcher = new Launcher(mockAdapterFactory, mockMetricsProvider);
+    launcher =
+        new Launcher(
+            mockAdapterFactory, mockMetricsProvider, Collections.<String, String>emptyMap()::get);
     when(mockAdapterFactory.createAdapter(any())).thenReturn(mockAdapter);
     when(mockAdapterFactory.createHealthCheckServer(any(), anyInt()))
         .thenReturn(mockHealthCheckServer);
@@ -167,7 +170,7 @@ public class LauncherTest {
     assertThat(options.getInetAddress()).isEqualTo(InetAddress.getByName("127.0.0.1"));
     assertThat(options.getNumGrpcChannels()).isEqualTo(8);
     assertThat(options.getMaxCommitDelay().get().toMillis()).isEqualTo(100);
-    assertThat(options.getSpannerEndpoint()).isEqualTo("spanner.googleapis.com:443");
+    assertThat(options.getSpannerEndpoint()).isNull();
     assertThat(options.usePlainText()).isFalse();
   }
 
@@ -364,6 +367,145 @@ public class LauncherTest {
   }
 
   @Test
+  public void testRun_builtInMetricsEnabled_passesUniverseAndCreatesPerListenerRecorder()
+      throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    BuiltInMetricsRecorder recorder1 =
+        new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
+    BuiltInMetricsRecorder recorder2 =
+        new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
+    when(mockProvider.createMetricsRecorder(
+            eq("p"), eq("i"), eq("d1"), isNull(), eq("tpc.example.com")))
+        .thenReturn(recorder1);
+    when(mockProvider.createMetricsRecorder(
+            eq("p"), eq("i"), eq("d2"), isNull(), eq("tpc.example.com")))
+        .thenReturn(recorder2);
+
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+    UserConfigs userConfigs =
+        new UserConfigs(
+            new GlobalClientConfigs(
+                null, true, null, null, null, null, null, null, " tpc.example.com "),
+            Arrays.asList(
+                new ListenerConfigs(
+                    "listener_1",
+                    "127.0.0.1",
+                    9042,
+                    new SpannerConfigs("projects/p/instances/i/databases/d1", 4, null)),
+                new ListenerConfigs(
+                    "listener_2",
+                    "127.0.0.1",
+                    9043,
+                    new SpannerConfigs("projects/p/instances/i/databases/d2", 4, null))));
+    LauncherConfig config = LauncherConfig.fromUserConfigs(userConfigs);
+
+    customLauncher.run(config);
+
+    verify(mockAdapterFactory, times(2)).createAdapter(adapterOptionsCaptor.capture());
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(eq("p"), eq("i"), eq("d1"), isNull(), eq("tpc.example.com"));
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(eq("p"), eq("i"), eq("d2"), isNull(), eq("tpc.example.com"));
+
+    AdapterOptions options1 = adapterOptionsCaptor.getAllValues().get(0);
+    assertThat(options1.getSpannerEndpoint()).isNull();
+    assertThat(options1.getUniverseDomain()).isEqualTo("tpc.example.com");
+    assertThat(options1.getMetricsRecorder()).isSameInstanceAs(recorder1);
+
+    AdapterOptions options2 = adapterOptionsCaptor.getAllValues().get(1);
+    assertThat(options2.getSpannerEndpoint()).isNull();
+    assertThat(options2.getUniverseDomain()).isEqualTo("tpc.example.com");
+    assertThat(options2.getMetricsRecorder()).isSameInstanceAs(recorder2);
+  }
+
+  @Test
+  public void testRun_builtInMetricsDisabledModes_neverCallsMetricsProvider() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    String plainTextYaml =
+        getClass().getClassLoader().getResource("valid-useplaintext-config.yaml").getFile();
+    Launcher plainTextLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+
+    plainTextLauncher.run(
+        LauncherConfigParser.parse(Collections.singletonMap("configFilePath", plainTextYaml)));
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testRun_omniMode_neverCallsMetricsProvider() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+    Map<String, String> omniProps = new HashMap<>();
+    omniProps.put("databaseUri", DEFAULT_DATABASE_URI);
+    omniProps.put("enableBuiltInMetrics", "true");
+    omniProps.put("spannerEndpoint", "localhost:15000");
+    omniProps.put("instanceType", "omni");
+
+    customLauncher.run(LauncherConfig.fromProperties(omniProps));
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testRun_experimentalHostMode_neverCallsMetricsProvider() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+    Map<String, String> expProps = new HashMap<>();
+    expProps.put("databaseUri", DEFAULT_DATABASE_URI);
+    expProps.put("enableBuiltInMetrics", "true");
+    expProps.put("experimentalHostEndpoint", "localhost:15000");
+
+    customLauncher.run(LauncherConfig.fromProperties(expProps));
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  // This adapter does not currently read SPANNER_EMULATOR_HOST, so it still targets default
+  // production Spanner and keeps built-in metrics enabled when that env var is set. If
+  // SPANNER_EMULATOR_HOST support is ever added, disable built-in metrics for emulator connections.
+  @Test
+  public void testRun_ignoresSpannerEmulatorHostAndKeepsMetricsEnabled() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    when(mockProvider.createMetricsRecorder(any(), any(), any(), any(), any()))
+        .thenReturn(new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty()));
+    Launcher emulatorLauncher =
+        new Launcher(
+            mockAdapterFactory,
+            mockProvider,
+            Collections.singletonMap("SPANNER_EMULATOR_HOST", "localhost:9010")::get);
+    Map<String, String> emuProps = new HashMap<>();
+    emuProps.put("databaseUri", DEFAULT_DATABASE_URI);
+    emuProps.put("enableBuiltInMetrics", "true");
+
+    emulatorLauncher.run(LauncherConfig.fromProperties(emuProps));
+
+    ArgumentCaptor<AdapterOptions> optionsCaptor = ArgumentCaptor.forClass(AdapterOptions.class);
+    verify(mockAdapterFactory).createAdapter(optionsCaptor.capture());
+    assertThat(optionsCaptor.getValue().getSpannerEndpoint()).isNull();
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(eq("p"), eq("i"), eq("d"), isNull(), isNull());
+  }
+
+  @Test
+  public void testRun_customSpannerEndpoint_neverCallsMetricsProvider() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+    Map<String, String> customProps = new HashMap<>();
+    customProps.put("databaseUri", DEFAULT_DATABASE_URI);
+    customProps.put("enableBuiltInMetrics", "true");
+    customProps.put("spannerEndpoint", "staging-spanner.sandbox.googleapis.com:443");
+
+    customLauncher.run(LauncherConfig.fromProperties(customProps));
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
   public void
       testRun_partialListenerFailure_closesFailedRecorderStopsOtherListenersAndPreservesError()
           throws Exception {
@@ -381,7 +523,8 @@ public class LauncherTest {
     doThrow(new IllegalStateException("Adapter was never started!")).when(failingAdapter).stop();
     when(mockAdapterFactory.createAdapter(any())).thenReturn(failingAdapter, healthyAdapter);
 
-    Launcher customLauncher = new Launcher(mockAdapterFactory, mockProvider);
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
     UserConfigs userConfigs =
         new UserConfigs(
             new GlobalClientConfigs(null, true, null),
@@ -405,5 +548,129 @@ public class LauncherTest {
     assertThat(thrown.getMessage()).contains("One or more adapters failed to start");
     verify(failingRecorder, times(1)).close();
     verify(healthyAdapter, times(1)).stop();
+  }
+
+  @Test
+  public void testRun_publicConstructor_wiresDefaultsAndStartsAdapter() throws Exception {
+    Launcher defaultLauncher = new Launcher(mockAdapterFactory);
+    Map<String, String> properties = new HashMap<>();
+    properties.put("databaseUri", DEFAULT_DATABASE_URI);
+
+    defaultLauncher.run(LauncherConfig.fromProperties(properties));
+
+    verify(mockAdapterFactory, times(1)).createAdapter(adapterOptionsCaptor.capture());
+    verify(mockAdapter, times(1)).start();
+    assertThat(adapterOptionsCaptor.getValue().getMetricsRecorder()).isNotNull();
+    assertThat(adapterOptionsCaptor.getValue().getSpannerEndpoint()).isNull();
+  }
+
+  @Test
+  public void testRun_universeDomainFromProperties_routesAdapterAndMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    BuiltInMetricsRecorder stubRecorder =
+        new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
+    when(mockProvider.createMetricsRecorder(
+            eq("p"), eq("i"), eq("d"), isNull(), eq("tpc.example.com")))
+        .thenReturn(stubRecorder);
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+    Map<String, String> properties = new HashMap<>();
+    properties.put("databaseUri", DEFAULT_DATABASE_URI);
+    properties.put("enableBuiltInMetrics", "true");
+    properties.put("universeDomain", " tpc.example.com ");
+
+    customLauncher.run(LauncherConfig.fromProperties(properties));
+
+    verify(mockAdapterFactory, times(1)).createAdapter(adapterOptionsCaptor.capture());
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(eq("p"), eq("i"), eq("d"), isNull(), eq("tpc.example.com"));
+    assertThat(adapterOptionsCaptor.getValue().getUniverseDomain()).isEqualTo("tpc.example.com");
+    assertThat(adapterOptionsCaptor.getValue().getSpannerEndpoint()).isNull();
+    assertThat(adapterOptionsCaptor.getValue().getMetricsRecorder()).isSameInstanceAs(stubRecorder);
+  }
+
+  @Test
+  public void testRun_universeDomainFromEnv_routesAdapterAndMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    BuiltInMetricsRecorder stubRecorder =
+        new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
+    when(mockProvider.createMetricsRecorder(
+            eq("p"), eq("i"), eq("d"), isNull(), eq("env.example.com")))
+        .thenReturn(stubRecorder);
+    Launcher customLauncher =
+        new Launcher(
+            mockAdapterFactory,
+            mockProvider,
+            Collections.singletonMap("GOOGLE_CLOUD_UNIVERSE_DOMAIN", " env.example.com ")::get);
+    Map<String, String> properties = new HashMap<>();
+    properties.put("databaseUri", DEFAULT_DATABASE_URI);
+    properties.put("enableBuiltInMetrics", "true");
+
+    customLauncher.run(LauncherConfig.fromProperties(properties));
+
+    verify(mockAdapterFactory, times(1)).createAdapter(adapterOptionsCaptor.capture());
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(eq("p"), eq("i"), eq("d"), isNull(), eq("env.example.com"));
+    assertThat(adapterOptionsCaptor.getValue().getUniverseDomain()).isEqualTo("env.example.com");
+    assertThat(adapterOptionsCaptor.getValue().getSpannerEndpoint()).isNull();
+  }
+
+  @Test
+  public void testRun_tpcMatchingSpannerEndpoint_enablesMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    BuiltInMetricsRecorder stubRecorder =
+        new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
+    when(mockProvider.createMetricsRecorder(
+            eq("p"), eq("i"), eq("d"), isNull(), eq("tpc.example.com")))
+        .thenReturn(stubRecorder);
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+    Map<String, String> properties = new HashMap<>();
+    properties.put("databaseUri", DEFAULT_DATABASE_URI);
+    properties.put("enableBuiltInMetrics", "true");
+    properties.put("universeDomain", "tpc.example.com");
+    properties.put("spannerEndpoint", "spanner.tpc.example.com:443");
+
+    customLauncher.run(LauncherConfig.fromProperties(properties));
+
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(eq("p"), eq("i"), eq("d"), isNull(), eq("tpc.example.com"));
+  }
+
+  @Test
+  public void testRun_gduSpannerEndpointUnderTpcUniverse_disablesMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+    Map<String, String> properties = new HashMap<>();
+    properties.put("databaseUri", DEFAULT_DATABASE_URI);
+    properties.put("enableBuiltInMetrics", "true");
+    properties.put("universeDomain", "tpc.example.com");
+    properties.put("spannerEndpoint", "spanner.googleapis.com:443");
+
+    customLauncher.run(LauncherConfig.fromProperties(properties));
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testRun_invalidUniverseDomainEnv_failsStartup() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    Launcher customLauncher =
+        new Launcher(
+            mockAdapterFactory,
+            mockProvider,
+            Collections.singletonMap("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "   ")::get);
+    Map<String, String> properties = new HashMap<>();
+    properties.put("databaseUri", DEFAULT_DATABASE_URI);
+    properties.put("enableBuiltInMetrics", "true");
+
+    IllegalStateException thrown =
+        assertThrows(
+            IllegalStateException.class,
+            () -> customLauncher.run(LauncherConfig.fromProperties(properties)));
+
+    assertThat(thrown.getMessage()).contains("One or more adapters failed to start");
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
   }
 }

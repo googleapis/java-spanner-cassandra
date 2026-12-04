@@ -20,8 +20,10 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import com.google.cloud.spanner.adapter.SpannerCqlSessionBuilder.InstanceType;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.Test;
 import org.yaml.snakeyaml.error.YAMLException;
@@ -194,6 +196,31 @@ public class YamlConfigLoaderTest {
       List<ListenerConfigs> listeners = userConfigs.getListeners();
       assertThat(listeners).isNotNull();
       assertThat(listeners).hasSize(2);
+    }
+  }
+
+  @Test
+  public void testLoad_yamlWithUniverseDomain_parsesCorrectly() throws IOException {
+    String yaml =
+        "globalClientConfigs:\n"
+            + "  universeDomain: \"tpc.example.com\"\n"
+            + "  enableBuiltInMetrics: true\n"
+            + "listeners:\n"
+            + "  - name: \"listener_1\"\n"
+            + "    host: \"127.0.0.1\"\n"
+            + "    port: 9042\n"
+            + "    spanner:\n"
+            + "      databaseUri: \"projects/p/instances/i/databases/d\"\n";
+    try (InputStream inputStream =
+        new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8))) {
+      UserConfigs userConfigs = YamlConfigLoader.load(inputStream);
+
+      assertThat(userConfigs).isNotNull();
+      assertThat(userConfigs.getGlobalClientConfigs()).isNotNull();
+      assertThat(userConfigs.getGlobalClientConfigs().getUniverseDomain())
+          .isEqualTo("tpc.example.com");
+      assertThat(userConfigs.getGlobalClientConfigs().getSpannerEndpoint()).isNull();
+      assertThat(userConfigs.getGlobalClientConfigs().getEnableBuiltInMetrics()).isTrue();
     }
   }
 }

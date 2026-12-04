@@ -32,6 +32,7 @@ import com.google.cloud.spanner.adapter.SpannerCqlSessionBuilder.InstanceType;
 import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableSet;
 import com.google.spanner.adapter.v1.AdapterClient;
 import com.google.spanner.adapter.v1.AdapterSettings;
@@ -161,7 +162,14 @@ final class Adapter {
                       options.getChannelProvider(), channelProviderBuilder.build()))
               .setCredentialsProvider(credentialsProvider)
               .setHeaderProvider(headerProvider);
-      settingsBuilder.setEndpoint(options.getSpannerEndpoint());
+      if (options.getUniverseDomain() != null) {
+        settingsBuilder.setUniverseDomain(options.getUniverseDomain());
+      }
+      // Only override endpoint when explicitly configured so GAX derives
+      // spanner.<universeDomain>:443 from the resolved universe domain.
+      if (!Strings.isNullOrEmpty(options.getSpannerEndpoint())) {
+        settingsBuilder.setEndpoint(options.getSpannerEndpoint());
+      }
 
       AdapterSettings settings = settingsBuilder.build();
 

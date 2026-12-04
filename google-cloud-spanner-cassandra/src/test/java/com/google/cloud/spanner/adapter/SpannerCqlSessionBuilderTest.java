@@ -25,9 +25,12 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -46,8 +49,12 @@ import com.datastax.oss.driver.internal.core.loadbalancing.DefaultLoadBalancingP
 import com.datastax.oss.driver.internal.core.metadata.DefaultEndPoint;
 import com.datastax.oss.driver.internal.core.metadata.DefaultNode;
 import com.google.api.gax.grpc.GrpcTransportChannel;
+import com.google.api.gax.grpc.InstantiatingGrpcChannelProvider;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
+import com.google.auth.Credentials;
+import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.cloud.NoCredentials;
 import com.google.cloud.spanner.adapter.SpannerCqlSessionBuilder.InstanceType;
 import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsProvider;
 import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
@@ -64,6 +71,8 @@ import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.protobuf.ProtoUtils;
 import io.grpc.stub.ServerCalls;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.Attributes;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -79,6 +88,7 @@ import java.net.URLStreamHandler;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
@@ -1081,14 +1091,431 @@ public class SpannerCqlSessionBuilderTest {
   }
 
   @Test
+  public void testResolveUniverseDomain_precedenceAndTrimming() {
+    Map<String, String> tpcEnv =
+        Collections.singletonMap("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "  env.example.com  ");
+
+    // Explicit overrides env and trims outer whitespace.
+    assertEquals(
+        "explicit.example.com",
+        BuiltInMetricsSupport.resolveUniverseDomain("  explicit.example.com  ", tpcEnv::get));
+    // Env used when explicit is null and trims outer whitespace.
+    assertEquals("env.example.com", BuiltInMetricsSupport.resolveUniverseDomain(null, tpcEnv::get));
+    // Both unset returns null.
+    assertNull(
+        BuiltInMetricsSupport.resolveUniverseDomain(
+            null, Collections.<String, String>emptyMap()::get));
+  }
+
+  @Test
+  public void testResolveUniverseDomain_blankOrInternalWhitespaceThrows() {
+    List<String> invalidValues =
+        Arrays.asList(
+            "", "   ", "\t\n", "tpc example.com", "tpc\t.example.com", "tpc\n.example.com");
+    for (String invalid : invalidValues) {
+      IllegalArgumentException explicitEx =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  BuiltInMetricsSupport.resolveUniverseDomain(
+                      invalid, Collections.<String, String>emptyMap()::get));
+      assertThat(explicitEx.getMessage()).isNotEmpty();
+
+      Map<String, String> invalidEnv =
+          Collections.singletonMap("GOOGLE_CLOUD_UNIVERSE_DOMAIN", invalid);
+      IllegalArgumentException envEx =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> BuiltInMetricsSupport.resolveUniverseDomain(null, invalidEnv::get));
+      assertThat(envEx.getMessage()).isNotEmpty();
+    }
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_builtInMetricsEnabledPropagatesCredentialsAndUniverse()
+      throws Exception {
+    Credentials callerCreds = GoogleCredentials.create(new AccessToken("test-token", null));
+    BuiltInMetricsProvider mockProvider = mockProviderReturningNoop();
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setGoogleCloudCredentials(callerCreds)
+            .setBuiltInMetricsEnabled(true);
+
+    AdapterSettings settings = startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(
+            eq("test-project"), eq("test-instance"), eq("test-db"), eq(callerCreds), isNull());
+    assertEquals("spanner.googleapis.com:443", settings.getEndpoint());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_explicitUniverseDomainTrimsAndRoutesBothEndpoints()
+      throws Exception {
+    Credentials callerCreds = GoogleCredentials.create(new AccessToken("test-token", null));
+    BuiltInMetricsProvider mockProvider = mockProviderReturningNoop();
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setGoogleCloudCredentials(callerCreds)
+            .setUniverseDomain(" tpc.example.com ")
+            .setBuiltInMetricsEnabled(true);
+
+    AdapterSettings settings = startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(
+            eq("test-project"),
+            eq("test-instance"),
+            eq("test-db"),
+            eq(callerCreds),
+            eq("tpc.example.com"));
+    assertEquals("spanner.tpc.example.com:443", settings.getEndpoint());
+    assertEquals("tpc.example.com", settings.getUniverseDomain());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_tpcHostMatchingEnvUniverseEnablesMetrics()
+      throws Exception {
+    Credentials callerCreds = GoogleCredentials.create(new AccessToken("test-token", null));
+    BuiltInMetricsProvider mockProvider = mockProviderReturningNoop();
+    Map<String, String> tpcEnv =
+        Collections.singletonMap("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "tpc.example.com");
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, tpcEnv::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setGoogleCloudCredentials(callerCreds)
+            .setHost("spanner.tpc.example.com:443")
+            .setBuiltInMetricsEnabled(true);
+
+    AdapterSettings settings = startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(
+            eq("test-project"),
+            eq("test-instance"),
+            eq("test-db"),
+            eq(callerCreds),
+            eq("tpc.example.com"));
+    assertEquals("spanner.tpc.example.com:443", settings.getEndpoint());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_setHostOverridesSpannerEndpointEnvVar() throws Exception {
+    Credentials callerCreds = GoogleCredentials.create(new AccessToken("test-token", null));
+    BuiltInMetricsProvider mockProvider = mockProviderReturningNoop();
+    Map<String, String> customEnv =
+        Collections.singletonMap("SPANNER_ENDPOINT", "custom-spanner.example.com:443");
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, customEnv::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setGoogleCloudCredentials(callerCreds)
+            .setHost("spanner.googleapis.com:443")
+            .setBuiltInMetricsEnabled(true);
+
+    AdapterSettings settings = startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(
+            eq("test-project"), eq("test-instance"), eq("test-db"), eq(callerCreds), isNull());
+    assertEquals("spanner.googleapis.com:443", settings.getEndpoint());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_builderReusePreservesUnsetHost() throws Exception {
+    Credentials callerCreds = GoogleCredentials.create(new AccessToken("test-token", null));
+    BuiltInMetricsProvider mockProvider = mockProviderReturningNoop();
+    Map<String, String> mutableEnv = new HashMap<>();
+    mutableEnv.put("SPANNER_ENDPOINT", "custom-spanner.example.com:443");
+    SpannerCqlSessionBuilder reuseBuilder =
+        new SpannerCqlSessionBuilder(mockProvider, mutableEnv::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setGoogleCloudCredentials(callerCreds);
+
+    AdapterSettings firstSettings = startBuilderAndCaptureSettings(reuseBuilder);
+    assertNull(reuseBuilder.getHost());
+    assertEquals("custom-spanner.example.com:443", firstSettings.getEndpoint());
+
+    mutableEnv.remove("SPANNER_ENDPOINT");
+    AdapterSettings secondSettings = startBuilderAndCaptureSettings(reuseBuilder);
+    assertNull(reuseBuilder.getHost());
+    assertEquals("spanner.googleapis.com:443", secondSettings.getEndpoint());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_omniWithDefaultHostNeverCallsMetricsProvider()
+      throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setInstanceType(InstanceType.OMNI)
+            .setBuiltInMetricsEnabled(true);
+
+    startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  private static BuiltInMetricsProvider mockProviderReturningNoop() {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    when(mockProvider.createMetricsRecorder(any(), any(), any(), any(), any()))
+        .thenReturn(new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty()));
+    return mockProvider;
+  }
+
+  private static AdapterSettings startBuilderAndCaptureSettings(SpannerCqlSessionBuilder builder)
+      throws Exception {
+    List<AdapterSettings> capturedSettings = new ArrayList<>();
+    try (MockedStatic<AdapterClient> mockedStaticAdapterClient = mockStatic(AdapterClient.class);
+        MockedStatic<GoogleCredentials> mockedGoogleCredentials =
+            mockStatic(GoogleCredentials.class)) {
+      AdapterClient mockAdapterClient = mock(AdapterClient.class);
+      mockedGoogleCredentials.when(GoogleCredentials::getApplicationDefault).thenReturn(null);
+      mockedStaticAdapterClient
+          .when(() -> AdapterClient.create(any(AdapterSettings.class)))
+          .thenAnswer(
+              invocation -> {
+                capturedSettings.add(invocation.getArgument(0));
+                return mockAdapterClient;
+              });
+      when(mockAdapterClient.createSession(any())).thenReturn(mock(Session.class));
+
+      builder.checkContactPoints();
+      builder.createAndStartAdapter();
+      Adapter started = builder.getAdapter();
+      assertNotNull(started);
+      started.stop();
+    }
+    assertEquals(1, capturedSettings.size());
+    return capturedSettings.get(0);
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_metricsDisabledNeverCallsProvider() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setBuiltInMetricsEnabled(false);
+
+    startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_plainTextDisablesMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setUsePlainText(true)
+            .setBuiltInMetricsEnabled(true);
+
+    startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_omniWithHostDisablesMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setInstanceType(InstanceType.OMNI)
+            .setHost("omni-host:15000")
+            .setBuiltInMetricsEnabled(true);
+
+    startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_experimentalHostEndpointDisablesMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setExperimentalHostEndpoint("localhost:15000")
+            .setBuiltInMetricsEnabled(true);
+
+    startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_noCredentialsDisablesMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setGoogleCloudCredentials(NoCredentials.getInstance())
+            .setBuiltInMetricsEnabled(true);
+
+    startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_customChannelProviderDisablesMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setChannelProvider(InstantiatingGrpcChannelProvider.newBuilder().build())
+            .setBuiltInMetricsEnabled(true);
+
+    startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  // This adapter does not currently read SPANNER_EMULATOR_HOST, so it still connects to production
+  // Spanner and keeps built-in metrics enabled when that env var is set. If SPANNER_EMULATOR_HOST
+  // support is ever added, this test should be updated and built-in metrics disabled for emulator
+  // connections so metrics are not accidentally emitted against emulator traffic.
+  @Test
+  public void testCreateAndStartAdapter_ignoresSpannerEmulatorHostAndKeepsMetricsEnabled()
+      throws Exception {
+    BuiltInMetricsProvider mockProvider = mockProviderReturningNoop();
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(
+                mockProvider,
+                Collections.singletonMap("SPANNER_EMULATOR_HOST", "localhost:9010")::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setBuiltInMetricsEnabled(true);
+
+    AdapterSettings settings = startBuilderAndCaptureSettings(builder);
+
+    assertEquals("spanner.googleapis.com:443", settings.getEndpoint());
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(
+            eq("test-project"), eq("test-instance"), eq("test-db"), isNull(), isNull());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_customSetHostDisablesMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setHost("staging-spanner.sandbox.googleapis.com:443")
+            .setBuiltInMetricsEnabled(true);
+
+    startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_customSpannerEndpointEnvDisablesMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(
+                mockProvider,
+                Collections.singletonMap("SPANNER_ENDPOINT", "regional-spanner.googleapis.com:443")
+                    ::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setBuiltInMetricsEnabled(true);
+
+    startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_gduHostUnderTpcUniverseDisablesMetrics() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setUniverseDomain("tpc.example.com")
+            .setHost("spanner.googleapis.com:443")
+            .setBuiltInMetricsEnabled(true);
+
+    startBuilderAndCaptureSettings(builder);
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testBuildAsync_blankExplicitHostFailsWithIllegalArgumentException() {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    for (String blankHost : Arrays.asList("", "   ")) {
+      SpannerCqlSessionBuilder builder =
+          new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+              .setDatabaseUri(TEST_DATABASE_URI)
+              .setHost(blankHost);
+      ExecutionException thrown =
+          assertThrows(
+              ExecutionException.class, () -> builder.buildAsync().toCompletableFuture().get());
+      assertThat(thrown.getCause()).isInstanceOf(IllegalArgumentException.class);
+      assertThat(thrown.getCause().getMessage()).contains("host");
+    }
+  }
+
+  @Test
+  public void testBuildAsync_blankSpannerEndpointEnvFailsWithIllegalArgumentException() {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    for (String blankHost : Arrays.asList("", "   ")) {
+      SpannerCqlSessionBuilder builder =
+          new SpannerCqlSessionBuilder(
+                  mockProvider, Collections.singletonMap("SPANNER_ENDPOINT", blankHost)::get)
+              .setDatabaseUri(TEST_DATABASE_URI);
+      ExecutionException thrown =
+          assertThrows(
+              ExecutionException.class, () -> builder.buildAsync().toCompletableFuture().get());
+      assertThat(thrown.getCause()).isInstanceOf(IllegalArgumentException.class);
+      assertThat(thrown.getCause().getMessage()).contains("host");
+    }
+  }
+
+  @Test
+  public void testBuildAsync_blankOrWhitespaceUniverseDomainFailsWithIllegalArgumentException() {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    for (String invalidUniverse : Arrays.asList("", "   ", "tpc example.com")) {
+      SpannerCqlSessionBuilder explicitBuilder =
+          new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+              .setDatabaseUri(TEST_DATABASE_URI)
+              .setUniverseDomain(invalidUniverse);
+      ExecutionException explicitThrown =
+          assertThrows(
+              ExecutionException.class,
+              () -> explicitBuilder.buildAsync().toCompletableFuture().get());
+      assertThat(explicitThrown.getCause()).isInstanceOf(IllegalArgumentException.class);
+      assertThat(explicitThrown.getCause().getMessage()).contains("universeDomain");
+
+      SpannerCqlSessionBuilder envBuilder =
+          new SpannerCqlSessionBuilder(
+                  mockProvider,
+                  Collections.singletonMap("GOOGLE_CLOUD_UNIVERSE_DOMAIN", invalidUniverse)::get)
+              .setDatabaseUri(TEST_DATABASE_URI);
+      ExecutionException envThrown =
+          assertThrows(
+              ExecutionException.class, () -> envBuilder.buildAsync().toCompletableFuture().get());
+      assertThat(envThrown.getCause()).isInstanceOf(IllegalArgumentException.class);
+      assertThat(envThrown.getCause().getMessage()).contains("universeDomain");
+    }
+  }
+
+  @Test
   public void testCreateAndStartAdapter_closesMetricsRecorderWhenAdapterOptionsFails() {
     BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
     BuiltInMetricsRecorder mockRecorder = mock(BuiltInMetricsRecorder.class);
     when(mockProvider.createMetricsRecorder(any(), any(), any(), any(), any()))
         .thenReturn(mockRecorder);
 
+    // Calling createAndStartAdapter without checkContactPoints leaves iNetAddress null, causing
+    // AdapterOptions.Builder.inetAddress(null) to throw NullPointerException after recorder
+    // creation.
     SpannerCqlSessionBuilder builder =
-        new SpannerCqlSessionBuilder(mockProvider)
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
             .setDatabaseUri(TEST_DATABASE_URI)
             .setBuiltInMetricsEnabled(true);
 
@@ -1096,6 +1523,23 @@ public class SpannerCqlSessionBuilderTest {
         assertThrows(NullPointerException.class, builder::createAndStartAdapter);
     assertThat(thrown.getMessage()).contains("inetAddress");
     verify(mockRecorder, times(1)).close();
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_trimsOuterWhitespaceOnHost() throws Exception {
+    BuiltInMetricsProvider mockProvider = mockProviderReturningNoop();
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setHost("  spanner.googleapis.com:443  ")
+            .setBuiltInMetricsEnabled(true);
+
+    AdapterSettings settings = startBuilderAndCaptureSettings(builder);
+
+    assertEquals("spanner.googleapis.com:443", settings.getEndpoint());
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(
+            eq("test-project"), eq("test-instance"), eq("test-db"), isNull(), isNull());
   }
 
   private static DefaultNode registerSingleContactPoint(

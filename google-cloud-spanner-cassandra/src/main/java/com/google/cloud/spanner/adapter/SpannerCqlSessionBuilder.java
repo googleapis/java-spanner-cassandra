@@ -34,8 +34,6 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Strings;
 import com.google.common.net.HostAndPort;
 import com.google.spanner.adapter.v1.DatabaseName;
-import io.opentelemetry.api.OpenTelemetry;
-import io.opentelemetry.api.common.Attributes;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -47,6 +45,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import javax.annotation.concurrent.NotThreadSafe;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,14 +71,14 @@ public final class SpannerCqlSessionBuilder
   }
 
   private static final Logger LOG = LoggerFactory.getLogger(SpannerCqlSessionBuilder.class);
-  private final BuiltInMetricsProvider builtInMetricsProvider;
   private static final int DEFAULT_PORT = 0;
   private static final int DEFAULT_NUM_GRPC_CHANNELS = 4;
   private static final int LARGEST_MAX_COMMIT_DELAY_MILLIS = 500;
-  private static final String DEFAULT_SPANNER_ENDPOINT = "spanner.googleapis.com:443";
   private static final String ENV_VAR_SPANNER_ENDPOINT = "SPANNER_ENDPOINT";
   private static final String SPANNER_OMNI_ID = "default";
 
+  private final BuiltInMetricsProvider builtInMetricsProvider;
+  private final Function<String, String> envProvider;
   private InetAddress iNetAddress;
   private int port;
   // registeredAdapterEndPoint is builder-owned: it replaces userContactPoint in
@@ -92,6 +91,7 @@ public final class SpannerCqlSessionBuilder
   private int numGrpcChannels = DEFAULT_NUM_GRPC_CHANNELS;
   private String databaseUri = null;
   private String host = null;
+  private String universeDomain = null;
   private Optional<Duration> maxCommitDelay = Optional.empty();
   private boolean enableBuiltInMetrics = false;
   private TransportChannelProvider channelProvider = null;
@@ -103,12 +103,14 @@ public final class SpannerCqlSessionBuilder
   private String clientKeyPath = null;
 
   public SpannerCqlSessionBuilder() {
-    this(BuiltInMetricsProvider.INSTANCE);
+    this(BuiltInMetricsProvider.INSTANCE, System::getenv);
   }
 
   @VisibleForTesting
-  SpannerCqlSessionBuilder(BuiltInMetricsProvider builtInMetricsProvider) {
+  SpannerCqlSessionBuilder(
+      BuiltInMetricsProvider builtInMetricsProvider, Function<String, String> envProvider) {
     this.builtInMetricsProvider = builtInMetricsProvider;
+    this.envProvider = envProvider;
   }
 
   /**
@@ -130,6 +132,20 @@ public final class SpannerCqlSessionBuilder
    */
   public SpannerCqlSessionBuilder setHost(String host) {
     this.host = host;
+    return this;
+  }
+
+  /**
+   * Sets the Cloud universe domain (for example, {@code googleapis.com}). When unset, the builder
+   * falls back to the {@code GOOGLE_CLOUD_UNIVERSE_DOMAIN} environment variable and then {@code
+   * googleapis.com}. Both default Spanner ({@code spanner.<universeDomain>:443}) and built-in
+   * metrics ({@code monitoring.<universeDomain>:443}) endpoints are derived from this value.
+   *
+   * @param universeDomain The Cloud universe domain.
+   * @return This builder instance.
+   */
+  public SpannerCqlSessionBuilder setUniverseDomain(String universeDomain) {
+    this.universeDomain = universeDomain;
     return this;
   }
 
@@ -161,7 +177,13 @@ public final class SpannerCqlSessionBuilder
   }
 
   /**
-   * Sets whether to enable or disable built in metrics. Built in metrics are disabled by default.
+   * Sets whether to enable or disable built-in metrics. Built-in metrics are disabled by default.
+   *
+   * <p>When enabled for standard TLS Cloud Spanner connections, metrics are exported using the
+   * configured credentials (or Application Default Credentials) to {@code
+   * monitoring.<universeDomain>:443}. Built-in metrics are automatically disabled when using
+   * plaintext connections, Spanner Omni, {@code NoCredentials}, a custom {@link
+   * TransportChannelProvider}, or a custom non-default Spanner endpoint.
    */
   public SpannerCqlSessionBuilder setBuiltInMetricsEnabled(boolean enableBuiltInMetrics) {
     this.enableBuiltInMetrics = enableBuiltInMetrics;
@@ -321,18 +343,24 @@ public final class SpannerCqlSessionBuilder
   }
 
   private void checkAdapterSettings() throws UnknownHostException {
-    checkAndSetupHost();
+    resolveHost();
+    BuiltInMetricsSupport.resolveUniverseDomain(universeDomain, envProvider);
     checkDatabaseUri();
     checkContactPoints();
     checkNumGrpcChannels();
     checkMaxCommitDelay();
   }
 
-  private void checkAndSetupHost() {
-    if (host == null) {
-      final String env_var_endpoint = System.getenv(ENV_VAR_SPANNER_ENDPOINT);
-      host = env_var_endpoint != null ? env_var_endpoint : DEFAULT_SPANNER_ENDPOINT;
+  private String resolveHost() {
+    String candidate = host != null ? host : envProvider.apply(ENV_VAR_SPANNER_ENDPOINT);
+    if (candidate == null) {
+      return null;
     }
+    String trimmed = candidate.trim();
+    if (trimmed.isEmpty()) {
+      throw new IllegalArgumentException("Spanner host must not be blank.");
+    }
+    return trimmed;
   }
 
   private void checkDatabaseUri() {
@@ -521,20 +549,26 @@ public final class SpannerCqlSessionBuilder
       databaseUri = DatabaseName.of(SPANNER_OMNI_ID, SPANNER_OMNI_ID, databaseUri).toString();
     }
     DatabaseName databaseName = DatabaseName.parse(databaseUri);
+    String resolvedHost = resolveHost();
+    String resolvedUniverseDomain =
+        BuiltInMetricsSupport.resolveUniverseDomain(universeDomain, envProvider);
     BuiltInMetricsRecorder metricsRecorder =
-        enableBuiltInMetrics
-            ? builtInMetricsProvider.createMetricsRecorder(
-                databaseName.getProject(),
-                databaseName.getInstance(),
-                databaseName.getDatabase(),
-                credentials,
-                null)
-            : new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
+        BuiltInMetricsSupport.createMetricsRecorder(
+            builtInMetricsProvider,
+            enableBuiltInMetrics,
+            databaseName,
+            credentials,
+            resolvedHost,
+            resolvedUniverseDomain,
+            usePlainText,
+            instanceType,
+            channelProvider);
 
     try {
       AdapterOptions adapterOptions =
           AdapterOptions.newBuilder()
-              .spannerEndpoint(host)
+              .spannerEndpoint(resolvedHost)
+              .universeDomain(resolvedUniverseDomain)
               .tcpPort(port)
               .inetAddress(iNetAddress)
               .databaseUri(databaseUri)

@@ -5,7 +5,13 @@ This file documents all the configuration options supported by the Spanner Cassa
 ```yaml
 # [Optional] Global client configurations that apply to all listeners.
 globalClientConfigs:
+  # [Optional] The Cloud universe domain (for example, "googleapis.com").
+  # Defaults to the GOOGLE_CLOUD_UNIVERSE_DOMAIN environment variable, or "googleapis.com".
+  # Both default Spanner ("spanner.<universeDomain>:443") and built-in metrics
+  # ("monitoring.<universeDomain>:443") endpoints are derived from this value.
+  universeDomain: "googleapis.com"
   # [Optional] Enables built-in metrics. Defaults to false. It is highly recommended to enable metrics in production environments for improved debuggability.
+  # Automatically disabled for plaintext, Spanner Omni, or custom non-default Spanner endpoints.
   enableBuiltInMetrics: true
   # [Optional] The endpoint for the health check server. If not specified, the health check server will not be started.
   # To check the status, send a GET request to the '/debug/health' path on this endpoint.
