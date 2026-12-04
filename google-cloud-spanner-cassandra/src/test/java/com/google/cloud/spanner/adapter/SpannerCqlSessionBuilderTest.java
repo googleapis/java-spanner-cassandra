@@ -1533,6 +1533,23 @@ public class SpannerCqlSessionBuilderTest {
     verify(mockRecorder, times(1)).close();
   }
 
+  @Test
+  public void testCreateAndStartAdapter_trimsOuterWhitespaceOnHost() throws Exception {
+    BuiltInMetricsProvider mockProvider = mockProviderReturningNoop();
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setHost("  spanner.googleapis.com:443  ")
+            .setBuiltInMetricsEnabled(true);
+
+    AdapterSettings settings = startBuilderAndCaptureSettings(builder);
+
+    assertEquals("spanner.googleapis.com:443", settings.getEndpoint());
+    verify(mockProvider, times(1))
+        .createMetricsRecorder(
+            eq("test-project"), eq("test-instance"), eq("test-db"), isNull(), isNull());
+  }
+
   private static DefaultNode registerSingleContactPoint(
       InternalDriverContext context, String datacenter) throws Exception {
     EndPoint endPoint =

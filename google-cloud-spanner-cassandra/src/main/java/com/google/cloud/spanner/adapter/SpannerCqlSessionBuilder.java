@@ -357,10 +357,11 @@ public final class SpannerCqlSessionBuilder
     if (candidate == null) {
       return null;
     }
-    if (candidate.trim().isEmpty()) {
+    String trimmed = candidate.trim();
+    if (trimmed.isEmpty()) {
       throw new IllegalArgumentException("Spanner host must not be blank.");
     }
-    return candidate;
+    return trimmed;
   }
 
   private void checkDatabaseUri() {

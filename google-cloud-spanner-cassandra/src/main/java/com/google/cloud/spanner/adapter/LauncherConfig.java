@@ -72,7 +72,7 @@ public final class LauncherConfig {
       String expHost = userConfigs.getGlobalClientConfigs().getExperimentalHostEndpoint();
       InstanceType type = userConfigs.getGlobalClientConfigs().getInstanceType();
       if (!Strings.isNullOrEmpty(expHost)) {
-        globalSpannerEndpoint = expHost;
+        globalSpannerEndpoint = validateSpannerEndpoint(expHost);
         instanceType = InstanceType.OMNI;
       } else {
         globalSpannerEndpoint =
@@ -125,10 +125,14 @@ public final class LauncherConfig {
 
   @Nullable
   static String validateSpannerEndpoint(@Nullable String spannerEndpoint) {
-    if (spannerEndpoint != null && spannerEndpoint.trim().isEmpty()) {
+    if (spannerEndpoint == null) {
+      return null;
+    }
+    String trimmed = spannerEndpoint.trim();
+    if (trimmed.isEmpty()) {
       throw new IllegalArgumentException("spannerEndpoint must not be blank.");
     }
-    return spannerEndpoint;
+    return trimmed;
   }
 
   static LauncherConfig fromProperties(Map<String, String> properties) throws UnknownHostException {
@@ -304,7 +308,7 @@ final class ListenerConfig {
     String experimentalHostEndpoint =
         properties.get(ConfigConstants.EXPERIMENTAL_HOST_ENDPOINT_PROP_KEY);
     if (!Strings.isNullOrEmpty(experimentalHostEndpoint)) {
-      spannerEndpoint = experimentalHostEndpoint;
+      spannerEndpoint = LauncherConfig.validateSpannerEndpoint(experimentalHostEndpoint);
       instanceType = InstanceType.OMNI;
     }
     String clientCertPath = properties.get(ConfigConstants.CLIENT_CERT_PATH_PROP_KEY);
