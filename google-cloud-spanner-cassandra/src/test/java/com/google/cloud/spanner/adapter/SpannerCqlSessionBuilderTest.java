@@ -25,6 +25,8 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -67,6 +69,8 @@ import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.protobuf.ProtoUtils;
 import io.grpc.stub.ServerCalls;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.Attributes;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -96,6 +100,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 @RunWith(JUnit4.class)
@@ -1122,11 +1127,6 @@ public class SpannerCqlSessionBuilderTest {
                 .setDatabaseUri(TEST_DATABASE_URI)
                 .setChannelProvider(InstantiatingGrpcChannelProvider.newBuilder().build())
                 .setBuiltInMetricsEnabled(true),
-            new SpannerCqlSessionBuilder(
-                    mockProvider,
-                    Collections.singletonMap("SPANNER_EMULATOR_HOST", "localhost:9010")::get)
-                .setDatabaseUri(TEST_DATABASE_URI)
-                .setBuiltInMetricsEnabled(true),
             new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
                 .setDatabaseUri(TEST_DATABASE_URI)
                 .setHost("staging-spanner.sandbox.googleapis.com:443")
@@ -1149,6 +1149,49 @@ public class SpannerCqlSessionBuilderTest {
       }
     }
     verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  // This adapter does not currently read SPANNER_EMULATOR_HOST, so it still connects to production
+  // Spanner and keeps built-in metrics enabled when that env var is set. If SPANNER_EMULATOR_HOST
+  // support is ever added, this test should be updated and built-in metrics disabled for emulator
+  // connections so metrics are not accidentally emitted against emulator traffic.
+  @Test
+  public void testCreateAndStartAdapter_ignoresSpannerEmulatorHostAndKeepsMetricsEnabled()
+      throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    when(mockProvider.createMetricsRecorder(any(), any(), any(), any(), any()))
+        .thenReturn(new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty()));
+    SpannerCqlSessionBuilder builder =
+        new SpannerCqlSessionBuilder(
+                mockProvider,
+                Collections.singletonMap("SPANNER_EMULATOR_HOST", "localhost:9010")::get)
+            .setDatabaseUri(TEST_DATABASE_URI)
+            .setBuiltInMetricsEnabled(true);
+
+    try (MockedStatic<AdapterClient> mockedStaticAdapterClient = mockStatic(AdapterClient.class);
+        MockedStatic<GoogleCredentials> mockedGoogleCredentials =
+            mockStatic(GoogleCredentials.class)) {
+      AdapterClient mockAdapterClient = mock(AdapterClient.class);
+      mockedGoogleCredentials.when(GoogleCredentials::getApplicationDefault).thenReturn(null);
+      mockedStaticAdapterClient
+          .when(() -> AdapterClient.create(any(AdapterSettings.class)))
+          .thenReturn(mockAdapterClient);
+      when(mockAdapterClient.createSession(any())).thenReturn(mock(Session.class));
+
+      builder.checkContactPoints();
+      builder.createAndStartAdapter();
+      try {
+        ArgumentCaptor<AdapterSettings> settingsCaptor =
+            ArgumentCaptor.forClass(AdapterSettings.class);
+        mockedStaticAdapterClient.verify(() -> AdapterClient.create(settingsCaptor.capture()));
+        assertEquals("spanner.googleapis.com:443", settingsCaptor.getValue().getEndpoint());
+        verify(mockProvider, times(1))
+            .createMetricsRecorder(
+                eq("test-project"), eq("test-instance"), eq("test-db"), isNull(), isNull());
+      } finally {
+        builder.getAdapter().stop();
+      }
+    }
   }
 
   private static DefaultNode registerSingleContactPoint(

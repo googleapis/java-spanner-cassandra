@@ -284,8 +284,7 @@ public class Launcher {
             config.getSpannerEndpoint(),
             config.usePlainText(),
             config.getInstanceType(),
-            null,
-            envProvider);
+            null);
     try {
       final AdapterOptions options = buildAdapterOptions(config, metricsRecorder);
 
