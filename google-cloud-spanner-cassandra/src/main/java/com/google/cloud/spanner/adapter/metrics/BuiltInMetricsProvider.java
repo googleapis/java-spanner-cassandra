@@ -202,10 +202,13 @@ public final class BuiltInMetricsProvider {
       }
       settingsBuilder.setCredentialsProvider(FixedCredentialsProvider.create(scopedCredentials));
     }
-    // Match exporter-metrics's default MetricServiceSettings timeout for parity when
-    // MetricConfiguration.getMetricServiceSettings() is supplied explicitly.
+    // Bound CreateMetricDescriptor and CreateServiceTimeSeries to exporter-metrics's default
+    // no-retry deadline when MetricConfiguration.getMetricServiceSettings() is supplied explicitly.
     settingsBuilder
         .createMetricDescriptorSettings()
+        .setSimpleTimeoutNoRetriesDuration(MetricConfiguration.DEFAULT_DEADLINE);
+    settingsBuilder
+        .createServiceTimeSeriesSettings()
         .setSimpleTimeoutNoRetriesDuration(MetricConfiguration.DEFAULT_DEADLINE);
     return settingsBuilder.build();
   }
@@ -244,8 +247,9 @@ public final class BuiltInMetricsProvider {
         new MonitoredResourceDescription(
             BuiltInMetricsConstant.SPANNER_RESOURCE_TYPE, MONITORED_RESOURCE_LABELS);
 
-    // Passing MetricServiceSettings bypasses exporter-metrics's hardcoded GDU endpoint and
-    // ambient ADC fallback.
+    // Pass MetricServiceSettings directly because MetricConfiguration lacks universeDomain
+    // support and eagerly calls GoogleCredentials.getApplicationDefault() when credentials are
+    // null.
     MetricConfiguration metricConfiguration =
         MetricConfiguration.builder()
             .setProjectId(projectId)
@@ -330,7 +334,8 @@ public final class BuiltInMetricsProvider {
   }
 
   /**
-   * Generates a unique identifier for the legacy {@code client_uid} metric field.
+   * Returns the JVM-wide cached {@code client_uid} value used by the legacy singleton methods
+   * ({@link #getOrCreateOpenTelemetry} and {@link #createDefaultAttributes(String)}).
    *
    * @return A unique identifier string in the format UUID@PID@hostname
    */

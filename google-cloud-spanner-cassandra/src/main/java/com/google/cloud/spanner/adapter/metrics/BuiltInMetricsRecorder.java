@@ -103,9 +103,10 @@ public final class BuiltInMetricsRecorder {
   }
 
   /**
-   * Idempotently flushes and shuts down the adapter-owned {@link SdkMeterProvider}, if any, bounded
-   * to the configured shutdown timeout so adapter stop cannot hang on unreachable monitoring
-   * endpoints.
+   * Idempotently flushes and shuts down the adapter-owned {@link SdkMeterProvider}, if any. The
+   * configured shutdown timeout bounds waiting on the {@link CompletableResultCode} returned by
+   * {@link SdkMeterProvider#shutdown()}; an in-flight {@code PeriodicMetricReader} export may still
+   * block for OpenTelemetry's internal flush timeout before returning.
    */
   @InternalApi
   public void close() {

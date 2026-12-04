@@ -109,6 +109,10 @@ public class BuiltInMetricsProviderTest {
         MetricConfiguration.DEFAULT_DEADLINE,
         settings.createMetricDescriptorSettings().getRetrySettings().getTotalTimeoutDuration());
     assertEquals(1, settings.createMetricDescriptorSettings().getRetrySettings().getMaxAttempts());
+    assertEquals(
+        MetricConfiguration.DEFAULT_DEADLINE,
+        settings.createServiceTimeSeriesSettings().getRetrySettings().getTotalTimeoutDuration());
+    assertEquals(1, settings.createServiceTimeSeriesSettings().getRetrySettings().getMaxAttempts());
   }
 
   @Test
