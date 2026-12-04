@@ -322,4 +322,142 @@ public class LauncherConfigParserTest {
     assertThat(config.getHostAddress()).isEqualTo(InetAddress.getByName("::1"));
     assertThat(config.getPort()).isEqualTo(8080);
   }
+
+  @Test
+  public void testParse_universeDomainAndNullDefaultSpannerEndpoint() throws Exception {
+    Map<String, String> properties = new HashMap<>();
+    properties.put("databaseUri", DEFAULT_DATABASE_URI);
+    properties.put("universeDomain", "tpc.example.com");
+
+    LauncherConfig fromProps = LauncherConfigParser.parse(properties);
+    assertThat(fromProps.getListeners()).hasSize(1);
+    ListenerConfig propListener = fromProps.getListeners().get(0);
+    assertThat(propListener.getUniverseDomain()).isEqualTo("tpc.example.com");
+    assertThat(propListener.getSpannerEndpoint()).isNull();
+
+    UserConfigs userConfigs =
+        new UserConfigs(
+            new GlobalClientConfigs(
+                null, true, null, null, null, null, null, null, "tpc.example.com"),
+            Collections.singletonList(
+                new ListenerConfigs(
+                    "listener_1",
+                    "127.0.0.1",
+                    9042,
+                    new SpannerConfigs(DEFAULT_DATABASE_URI, 4, null))));
+    LauncherConfig fromYaml = LauncherConfig.fromUserConfigs(userConfigs);
+    assertThat(fromYaml.getListeners()).hasSize(1);
+    ListenerConfig yamlListener = fromYaml.getListeners().get(0);
+    assertThat(yamlListener.getUniverseDomain()).isEqualTo("tpc.example.com");
+    assertThat(yamlListener.getSpannerEndpoint()).isNull();
+  }
+
+  @Test
+  public void testParse_blankSpannerEndpointThrowsIllegalArgumentException() {
+    for (String blank : Arrays.asList("", "   ")) {
+      Map<String, String> properties = new HashMap<>();
+      properties.put("databaseUri", DEFAULT_DATABASE_URI);
+      properties.put("spannerEndpoint", blank);
+      IllegalArgumentException propsException =
+          assertThrows(
+              IllegalArgumentException.class, () -> LauncherConfigParser.parse(properties));
+      assertThat(propsException.getMessage()).contains("spannerEndpoint");
+
+      UserConfigs userConfigs =
+          new UserConfigs(
+              new GlobalClientConfigs(blank, true, null),
+              Collections.singletonList(
+                  new ListenerConfigs(
+                      "listener_1",
+                      "127.0.0.1",
+                      9042,
+                      new SpannerConfigs(DEFAULT_DATABASE_URI, 4, null))));
+      IllegalArgumentException yamlException =
+          assertThrows(
+              IllegalArgumentException.class, () -> LauncherConfig.fromUserConfigs(userConfigs));
+      assertThat(yamlException.getMessage()).contains("spannerEndpoint");
+    }
+  }
+
+  @Test
+  public void testParse_blankOrWhitespaceUniverseDomainThrowsIllegalArgumentException() {
+    for (String invalid : Arrays.asList("", "   ", "tpc example.com")) {
+      Map<String, String> properties = new HashMap<>();
+      properties.put("databaseUri", DEFAULT_DATABASE_URI);
+      properties.put("universeDomain", invalid);
+      IllegalArgumentException propsException =
+          assertThrows(
+              IllegalArgumentException.class, () -> LauncherConfigParser.parse(properties));
+      assertThat(propsException.getMessage()).contains("universeDomain");
+
+      UserConfigs userConfigs =
+          new UserConfigs(
+              new GlobalClientConfigs(null, true, null, null, null, null, null, null, invalid),
+              Collections.singletonList(
+                  new ListenerConfigs(
+                      "listener_1",
+                      "127.0.0.1",
+                      9042,
+                      new SpannerConfigs(DEFAULT_DATABASE_URI, 4, null))));
+      IllegalArgumentException yamlException =
+          assertThrows(
+              IllegalArgumentException.class, () -> LauncherConfig.fromUserConfigs(userConfigs));
+      assertThat(yamlException.getMessage()).contains("universeDomain");
+    }
+  }
+
+  @Test
+  public void testParse_trimsOuterWhitespaceOnSpannerEndpoint() throws Exception {
+    Map<String, String> properties = new HashMap<>();
+    properties.put("databaseUri", DEFAULT_DATABASE_URI);
+    properties.put("spannerEndpoint", "  spanner.googleapis.com:443  ");
+    LauncherConfig propsConfig = LauncherConfigParser.parse(properties);
+    assertThat(propsConfig.getListeners().get(0).getSpannerEndpoint())
+        .isEqualTo("spanner.googleapis.com:443");
+
+    UserConfigs userConfigs =
+        new UserConfigs(
+            new GlobalClientConfigs(
+                "  spanner.googleapis.com:443  ", true, null, null, null, null, null, null, null),
+            Collections.singletonList(
+                new ListenerConfigs(
+                    "listener_1",
+                    "127.0.0.1",
+                    9042,
+                    new SpannerConfigs(DEFAULT_DATABASE_URI, 4, null))));
+    LauncherConfig yamlConfig = LauncherConfig.fromUserConfigs(userConfigs);
+    assertThat(yamlConfig.getListeners().get(0).getSpannerEndpoint())
+        .isEqualTo("spanner.googleapis.com:443");
+  }
+
+  @Test
+  public void testParse_trimsOuterWhitespaceOnOmniAndExperimentalHostEndpoint() throws Exception {
+    Map<String, String> expProps = new HashMap<>();
+    expProps.put("databaseUri", DEFAULT_DATABASE_URI);
+    expProps.put("experimentalHostEndpoint", "  localhost:15000  ");
+    LauncherConfig expConfig = LauncherConfigParser.parse(expProps);
+    assertThat(expConfig.getListeners().get(0).getSpannerEndpoint()).isEqualTo("localhost:15000");
+
+    Map<String, String> omniProps = new HashMap<>();
+    omniProps.put("databaseUri", DEFAULT_DATABASE_URI);
+    omniProps.put("spannerEndpoint", "  localhost:15000  ");
+    omniProps.put("instanceType", "omni");
+    LauncherConfig omniPropsConfig = LauncherConfigParser.parse(omniProps);
+    assertThat(omniPropsConfig.getListeners().get(0).getSpannerEndpoint())
+        .isEqualTo("localhost:15000");
+
+    UserConfigs omniYaml =
+        new UserConfigs(
+            new GlobalClientConfigs(
+                "  localhost:15000  ", true, null, null, null, InstanceType.OMNI, null, null, null),
+            Collections.singletonList(
+                new ListenerConfigs(
+                    "listener_1",
+                    "127.0.0.1",
+                    9042,
+                    new SpannerConfigs(DEFAULT_DATABASE_URI, 4, null))));
+    LauncherConfig omniYamlConfig = LauncherConfig.fromUserConfigs(omniYaml);
+    assertThat(omniYamlConfig.getListeners().get(0).getSpannerEndpoint())
+        .isEqualTo("localhost:15000");
+  }
 }

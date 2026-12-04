@@ -29,6 +29,7 @@ public class GlobalClientConfigs {
   private final InstanceType instanceType;
   private final String clientCertPath;
   private final String clientKeyPath;
+  private final String universeDomain;
 
   public GlobalClientConfigs(
       String spannerEndpoint,
@@ -39,6 +40,28 @@ public class GlobalClientConfigs {
       InstanceType instanceType,
       String clientCertPath,
       String clientKeyPath) {
+    this(
+        spannerEndpoint,
+        enableBuiltInMetrics,
+        healthCheckEndpoint,
+        usePlainText,
+        experimentalHostEndpoint,
+        instanceType,
+        clientCertPath,
+        clientKeyPath,
+        null);
+  }
+
+  public GlobalClientConfigs(
+      String spannerEndpoint,
+      Boolean enableBuiltInMetrics,
+      String healthCheckEndpoint,
+      Boolean usePlainText,
+      String experimentalHostEndpoint,
+      InstanceType instanceType,
+      String clientCertPath,
+      String clientKeyPath,
+      String universeDomain) {
     if (!Strings.isNullOrEmpty(experimentalHostEndpoint)) {
       if (Strings.isNullOrEmpty(spannerEndpoint)) {
         spannerEndpoint = experimentalHostEndpoint;
@@ -54,6 +77,7 @@ public class GlobalClientConfigs {
     this.instanceType = instanceType;
     this.clientCertPath = clientCertPath;
     this.clientKeyPath = clientKeyPath;
+    this.universeDomain = universeDomain;
   }
 
   /**
@@ -147,6 +171,7 @@ public class GlobalClientConfigs {
             : InstanceType.valueOf(instanceTypeStr.toUpperCase());
     String clientCertPath = (String) yamlMap.get("clientCertPath");
     String clientKeyPath = (String) yamlMap.get("clientKeyPath");
+    String universeDomain = (String) yamlMap.get("universeDomain");
 
     if (Strings.isNullOrEmpty(clientCertPath) || Strings.isNullOrEmpty(clientKeyPath)) {
       return new GlobalClientConfigs(
@@ -157,7 +182,8 @@ public class GlobalClientConfigs {
           experimentalHostEndpoint,
           instanceType,
           null,
-          null);
+          null,
+          universeDomain);
     }
     return new GlobalClientConfigs(
         spannerEndpoint,
@@ -167,7 +193,8 @@ public class GlobalClientConfigs {
         experimentalHostEndpoint,
         instanceType,
         clientCertPath,
-        clientKeyPath);
+        clientKeyPath,
+        universeDomain);
   }
 
   public String getSpannerEndpoint() {
@@ -204,5 +231,9 @@ public class GlobalClientConfigs {
 
   public String getClientKeyPath() {
     return clientKeyPath;
+  }
+
+  public String getUniverseDomain() {
+    return universeDomain;
   }
 }
