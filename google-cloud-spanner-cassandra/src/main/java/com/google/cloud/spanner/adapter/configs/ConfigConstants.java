@@ -46,4 +46,5 @@ public final class ConfigConstants {
   public static final String INSTANCE_TYPE_PROP_KEY = "instanceType";
   public static final String CLIENT_CERT_PATH_PROP_KEY = "clientCertPath";
   public static final String CLIENT_KEY_PATH_PROP_KEY = "clientKeyPath";
+  public static final String UNIVERSE_DOMAIN_PROP_KEY = "universeDomain";
 }

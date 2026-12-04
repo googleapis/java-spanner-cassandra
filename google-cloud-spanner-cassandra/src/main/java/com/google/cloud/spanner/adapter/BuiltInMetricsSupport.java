@@ -25,26 +25,50 @@ import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
 import com.google.spanner.adapter.v1.DatabaseName;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
+import java.util.function.Function;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Package-private helper owning the built-in metrics eligibility gate shared by {@link
- * SpannerCqlSessionBuilder} and {@link Launcher}.
+ * Package-private helper owning single-point {@code universeDomain} resolution and the built-in
+ * metrics eligibility gate shared by {@link SpannerCqlSessionBuilder} and {@link Launcher}.
  */
 final class BuiltInMetricsSupport {
 
-  private static final String DEFAULT_SPANNER_ENDPOINT = "spanner.googleapis.com:443";
+  static final String ENV_GOOGLE_CLOUD_UNIVERSE_DOMAIN = "GOOGLE_CLOUD_UNIVERSE_DOMAIN";
+  static final String DEFAULT_UNIVERSE_DOMAIN = "googleapis.com";
 
   private static final Logger LOG = LoggerFactory.getLogger(BuiltInMetricsSupport.class);
 
   private BuiltInMetricsSupport() {}
 
   /**
+   * Resolves the Cloud universe domain with precedence {@code explicit >
+   * GOOGLE_CLOUD_UNIVERSE_DOMAIN > null}. Surrounding whitespace is trimmed; empty/blank values or
+   * values containing internal whitespace fail closed with {@link IllegalArgumentException}.
+   */
+  @Nullable
+  static String resolveUniverseDomain(
+      @Nullable String explicitUniverseDomain, Function<String, String> envProvider) {
+    String raw =
+        explicitUniverseDomain != null
+            ? explicitUniverseDomain
+            : envProvider.apply(ENV_GOOGLE_CLOUD_UNIVERSE_DOMAIN);
+    if (raw == null) {
+      return null;
+    }
+    String trimmed = raw.trim();
+    if (trimmed.isEmpty() || containsWhitespace(trimmed)) {
+      throw new IllegalArgumentException("universeDomain must not be empty or contain whitespace.");
+    }
+    return trimmed;
+  }
+
+  /**
    * Creates a {@link BuiltInMetricsRecorder} when built-in metrics are enabled and the adapter
-   * targets the standard TLS Cloud Spanner endpoint; otherwise returns a no-op recorder (with a
-   * warning log when metrics were requested).
+   * targets a standard TLS Cloud Spanner endpoint for the resolved universe; otherwise returns a
+   * no-op recorder (with a warning log when metrics were requested).
    */
   static BuiltInMetricsRecorder createMetricsRecorder(
       BuiltInMetricsProvider provider,
@@ -52,6 +76,7 @@ final class BuiltInMetricsSupport {
       DatabaseName databaseName,
       @Nullable Credentials credentials,
       @Nullable String spannerEndpoint,
+      @Nullable String universeDomain,
       boolean usePlainText,
       InstanceType instanceType,
       @Nullable TransportChannelProvider channelProvider) {
@@ -74,11 +99,15 @@ final class BuiltInMetricsSupport {
       LOG.warn("Built-in metrics are disabled when a custom TransportChannelProvider is set.");
       return createNoopRecorder();
     }
-    if (spannerEndpoint != null && !spannerEndpoint.equalsIgnoreCase(DEFAULT_SPANNER_ENDPOINT)) {
+    String effectiveUniverse = universeDomain != null ? universeDomain : DEFAULT_UNIVERSE_DOMAIN;
+    String expectedEndpoint = "spanner." + effectiveUniverse + ":443";
+    if (spannerEndpoint != null && !spannerEndpoint.equalsIgnoreCase(expectedEndpoint)) {
       LOG.warn(
-          "Built-in metrics are disabled for custom Spanner endpoint '{}' (expected default '{}').",
+          "Built-in metrics are disabled for custom Spanner endpoint '{}' (expected default '{}'"
+              + " for universe '{}').",
           spannerEndpoint,
-          DEFAULT_SPANNER_ENDPOINT);
+          expectedEndpoint,
+          effectiveUniverse);
       return createNoopRecorder();
     }
     return provider.createMetricsRecorder(
@@ -86,10 +115,19 @@ final class BuiltInMetricsSupport {
         databaseName.getInstance(),
         databaseName.getDatabase(),
         credentials,
-        null);
+        universeDomain);
   }
 
   private static BuiltInMetricsRecorder createNoopRecorder() {
     return new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
+  }
+
+  private static boolean containsWhitespace(String value) {
+    for (int i = 0; i < value.length(); i++) {
+      if (Character.isWhitespace(value.charAt(i))) {
+        return true;
+      }
+    }
+    return false;
   }
 }

@@ -70,6 +70,9 @@ import org.slf4j.LoggerFactory;
  *       optimize write throughput, in milliseconds. Defaults to none.
  *   <li>{@code healthCheckPort}: (Optional) The port number for the health check server. If
  *       unspecifed, health check server will NOT be started.
+ *   <li>{@code universeDomain}: (Optional) The Cloud universe domain (for example, {@code
+ *       googleapis.com}). Defaults to {@code GOOGLE_CLOUD_UNIVERSE_DOMAIN} or {@code
+ *       googleapis.com}.
  * </ul>
  *
  * <p><b>Example Usage:</b>
@@ -96,6 +99,7 @@ import org.slf4j.LoggerFactory;
  */
 public class Launcher {
   private static final Logger LOG = LoggerFactory.getLogger(Launcher.class);
+
   private static final String SPANNER_OMNI_ID = "default";
   private final AdapterFactory adapterFactory;
   private final BuiltInMetricsProvider builtInMetricsProvider;
@@ -228,10 +232,13 @@ public class Launcher {
   }
 
   private AdapterOptions buildAdapterOptions(
-      ListenerConfig config, BuiltInMetricsRecorder metricsRecorder) {
+      ListenerConfig config,
+      BuiltInMetricsRecorder metricsRecorder,
+      String resolvedUniverseDomain) {
     final AdapterOptions.Builder opBuilder =
         new AdapterOptions.Builder()
             .spannerEndpoint(config.getSpannerEndpoint())
+            .universeDomain(resolvedUniverseDomain)
             .tcpPort(config.getPort())
             .databaseUri(config.getDatabaseUri())
             .inetAddress(config.getHostAddress())
@@ -275,6 +282,8 @@ public class Launcher {
         config.isEnableBuiltInMetrics());
 
     final DatabaseName databaseName = resolveDatabaseName(config);
+    final String resolvedUniverseDomain =
+        BuiltInMetricsSupport.resolveUniverseDomain(config.getUniverseDomain(), envProvider);
     final BuiltInMetricsRecorder metricsRecorder =
         BuiltInMetricsSupport.createMetricsRecorder(
             builtInMetricsProvider,
@@ -282,11 +291,13 @@ public class Launcher {
             databaseName,
             null,
             config.getSpannerEndpoint(),
+            resolvedUniverseDomain,
             config.usePlainText(),
             config.getInstanceType(),
             null);
     try {
-      final AdapterOptions options = buildAdapterOptions(config, metricsRecorder);
+      final AdapterOptions options =
+          buildAdapterOptions(config, metricsRecorder, resolvedUniverseDomain);
 
       final Adapter adapter = adapterFactory.createAdapter(options);
       adapters.add(adapter);
