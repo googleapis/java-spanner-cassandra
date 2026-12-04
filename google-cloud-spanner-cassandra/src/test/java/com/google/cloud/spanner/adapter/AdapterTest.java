@@ -38,6 +38,8 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.junit.Before;
@@ -114,6 +116,48 @@ public final class AdapterTest {
   }
 
   @Test
+  public void startWithUnsetEndpointAndUniverseDerivesGduSpannerEndpoint() throws Exception {
+    AdapterSettings gduSettings =
+        startAndCaptureAdapterSettings(
+            new AdapterOptions.Builder()
+                .tcpPort(TEST_PORT)
+                .databaseUri(TEST_DATABASE_URI)
+                .inetAddress(inetAddress)
+                .build());
+    assertEquals("spanner.googleapis.com:443", gduSettings.getEndpoint());
+    assertEquals("googleapis.com", gduSettings.getUniverseDomain());
+  }
+
+  @Test
+  public void startWithTpcUniverseDomainDerivesTpcSpannerEndpoint() throws Exception {
+    AdapterSettings tpcSettings =
+        startAndCaptureAdapterSettings(
+            new AdapterOptions.Builder()
+                .tcpPort(TEST_PORT)
+                .databaseUri(TEST_DATABASE_URI)
+                .inetAddress(inetAddress)
+                .universeDomain("tpc.example.com")
+                .build());
+    assertEquals("spanner.tpc.example.com:443", tpcSettings.getEndpoint());
+    assertEquals("tpc.example.com", tpcSettings.getUniverseDomain());
+  }
+
+  @Test
+  public void startWithCustomEndpointAndTpcUniversePreservesCustomEndpoint() throws Exception {
+    AdapterSettings customSettings =
+        startAndCaptureAdapterSettings(
+            new AdapterOptions.Builder()
+                .spannerEndpoint("custom-spanner.example.com:443")
+                .tcpPort(TEST_PORT)
+                .databaseUri(TEST_DATABASE_URI)
+                .inetAddress(inetAddress)
+                .universeDomain("tpc.example.com")
+                .build());
+    assertEquals("custom-spanner.example.com:443", customSettings.getEndpoint());
+    assertEquals("tpc.example.com", customSettings.getUniverseDomain());
+  }
+
+  @Test
   public void stopWithThrowingSocketCloseStillClosesMetricsRecorder() throws Exception {
     BuiltInMetricsRecorder mockRecorderOnStop = mock(BuiltInMetricsRecorder.class);
 
@@ -176,5 +220,35 @@ public final class AdapterTest {
       assertTrue(startException.getMessage().contains("Failed to start the adapter."));
       verify(mockRecorderOnFail, times(1)).close();
     }
+  }
+
+  private AdapterSettings startAndCaptureAdapterSettings(AdapterOptions options) throws Exception {
+    List<AdapterSettings> capturedSettings = new ArrayList<>();
+    try (MockedConstruction<ServerSocket> mockedSockets =
+            mockConstruction(
+                ServerSocket.class,
+                (mock, context) -> when(mock.getLocalPort()).thenReturn(TEST_PORT));
+        MockedStatic<Executors> mockedExecutors = mockStatic(Executors.class);
+        MockedStatic<AdapterClient> mockedStaticAdapterClient = mockStatic(AdapterClient.class);
+        MockedStatic<GoogleCredentials> mockedGoogleCredentials =
+            mockStatic(GoogleCredentials.class)) {
+      AdapterClient mockAdapterClient = mock(AdapterClient.class);
+      mockedGoogleCredentials.when(GoogleCredentials::getApplicationDefault).thenReturn(null);
+      mockedStaticAdapterClient
+          .when(() -> AdapterClient.create(any(AdapterSettings.class)))
+          .thenAnswer(
+              invocation -> {
+                capturedSettings.add(invocation.getArgument(0));
+                return mockAdapterClient;
+              });
+      when(mockAdapterClient.createSession(any())).thenReturn(mock(Session.class));
+      mockedExecutors.when(Executors::newCachedThreadPool).thenReturn(mock(ExecutorService.class));
+
+      Adapter target = new Adapter(options);
+      target.start();
+      target.stop();
+    }
+    assertEquals(1, capturedSettings.size());
+    return capturedSettings.get(0);
   }
 }

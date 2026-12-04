@@ -36,6 +36,12 @@ For more information about granting roles, see [Manage access to projects, folde
 
 You might also be able to get the required monitoring.timeSeries.create IAM permission through [custom roles](https://cloud.google.com/iam/docs/creating-custom-roles).
 
+## Credentials, universe domain, and lifecycle
+
+- **Credentials and universe domain**: Built-in metrics reuse the credentials configured on `SpannerCqlSessionBuilder` (falling back to Application Default Credentials when none are provided) and export to `monitoring.<universeDomain>:443`, derived from `setUniverseDomain(...)` / `globalClientConfigs.universeDomain` / `-DuniverseDomain`, `GOOGLE_CLOUD_UNIVERSE_DOMAIN`, or `googleapis.com`.
+- **Automatically disabled modes**: Even when `enableBuiltInMetrics` is `true`, built-in metrics are automatically disabled (no-op with a warning log) when using plaintext connections (`usePlainText`), Spanner Omni (`InstanceType.OMNI` or `experimentalHostEndpoint`), `NoCredentials`, a custom `TransportChannelProvider`, the Spanner emulator (`SPANNER_EMULATOR_HOST`), or a custom non-default Spanner endpoint.
+- **Shutdown and flushing**: Each enabled adapter owns an isolated metrics exporter that is flushed and shut down on `SpannerCqlSession.close()` / `Launcher.shutdown()` with a 2-second timeout bound. Always close `SpannerCqlSession` cleanly to flush the final reporting interval (up to 60 seconds).
+
 ## View metrics in the Metrics Explorer
 
 1. In the Google Cloud console, go to the Metrics Explorer page.

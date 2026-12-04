@@ -65,6 +65,7 @@ public final class LauncherConfig {
     final InstanceType instanceType;
     final String clientCertPath;
     final String clientKeyPath;
+    final String globalUniverseDomain;
     HealthCheckConfig healthCheckConfig = null;
 
     if (userConfigs.getGlobalClientConfigs() != null) {
@@ -75,9 +76,7 @@ public final class LauncherConfig {
         instanceType = InstanceType.OMNI;
       } else {
         globalSpannerEndpoint =
-            userConfigs.getGlobalClientConfigs().getSpannerEndpoint() != null
-                ? userConfigs.getGlobalClientConfigs().getSpannerEndpoint()
-                : ConfigConstants.DEFAULT_SPANNER_ENDPOINT;
+            validateSpannerEndpoint(userConfigs.getGlobalClientConfigs().getSpannerEndpoint());
         instanceType = type != null ? type : InstanceType.CLOUD;
       }
       globalEnableBuiltInMetrics =
@@ -93,13 +92,17 @@ public final class LauncherConfig {
               && userConfigs.getGlobalClientConfigs().getUsePlainText();
       clientCertPath = userConfigs.getGlobalClientConfigs().getClientCertPath();
       clientKeyPath = userConfigs.getGlobalClientConfigs().getClientKeyPath();
+      globalUniverseDomain =
+          BuiltInMetricsSupport.resolveUniverseDomain(
+              userConfigs.getGlobalClientConfigs().getUniverseDomain(), k -> null);
     } else {
-      globalSpannerEndpoint = ConfigConstants.DEFAULT_SPANNER_ENDPOINT;
+      globalSpannerEndpoint = null;
       globalEnableBuiltInMetrics = false;
       usePlainText = false;
       instanceType = InstanceType.CLOUD;
       clientCertPath = null;
       clientKeyPath = null;
+      globalUniverseDomain = null;
     }
 
     List<ListenerConfig> listenerConfigs = new ArrayList<>();
@@ -113,10 +116,19 @@ public final class LauncherConfig {
               usePlainText,
               instanceType,
               clientCertPath,
-              clientKeyPath));
+              clientKeyPath,
+              globalUniverseDomain));
     }
 
     return new LauncherConfig(listenerConfigs, healthCheckConfig);
+  }
+
+  @Nullable
+  static String validateSpannerEndpoint(@Nullable String spannerEndpoint) {
+    if (spannerEndpoint != null && spannerEndpoint.trim().isEmpty()) {
+      throw new IllegalArgumentException("spannerEndpoint must not be blank.");
+    }
+    return spannerEndpoint;
   }
 
   static LauncherConfig fromProperties(Map<String, String> properties) throws UnknownHostException {
@@ -159,6 +171,7 @@ final class ListenerConfig {
   private final InstanceType instanceType;
   private String clientCertPath;
   private String clientKeyPath;
+  @Nullable private final String universeDomain;
 
   private ListenerConfig(Builder builder) {
     this.databaseUri = builder.databaseUri;
@@ -172,6 +185,7 @@ final class ListenerConfig {
     this.instanceType = builder.instanceType;
     this.clientCertPath = builder.clientCertPath;
     this.clientKeyPath = builder.clientKeyPath;
+    this.universeDomain = builder.universeDomain;
   }
 
   public String getDatabaseUri() {
@@ -219,6 +233,11 @@ final class ListenerConfig {
     return clientKeyPath;
   }
 
+  @Nullable
+  public String getUniverseDomain() {
+    return universeDomain;
+  }
+
   static ListenerConfig fromListenerConfigs(
       ListenerConfigs listener,
       String globalSpannerEndpoint,
@@ -226,7 +245,8 @@ final class ListenerConfig {
       boolean usePlainText,
       InstanceType instanceType,
       String clientCertPath,
-      String clientKeyPath)
+      String clientKeyPath,
+      @Nullable String globalUniverseDomain)
       throws UnknownHostException {
     String host = listener.getHost() != null ? listener.getHost() : ConfigConstants.DEFAULT_HOST;
     int port = listener.getPort() != null ? listener.getPort() : ConfigConstants.DEFAULT_PORT;
@@ -247,6 +267,7 @@ final class ListenerConfig {
         .setInstanceType(instanceType)
         .usePlainText(usePlainText)
         .useClientCert(clientCertPath, clientKeyPath)
+        .universeDomain(globalUniverseDomain)
         .build();
   }
 
@@ -258,8 +279,11 @@ final class ListenerConfig {
             properties.getOrDefault(
                 ConfigConstants.PORT_PROP_KEY, String.valueOf(ConfigConstants.DEFAULT_PORT)));
     String spannerEndpoint =
-        properties.getOrDefault(
-            ConfigConstants.SPANNER_ENDPOINT_PROP_KEY, ConfigConstants.DEFAULT_SPANNER_ENDPOINT);
+        LauncherConfig.validateSpannerEndpoint(
+            properties.get(ConfigConstants.SPANNER_ENDPOINT_PROP_KEY));
+    String universeDomain =
+        BuiltInMetricsSupport.resolveUniverseDomain(
+            properties.get(ConfigConstants.UNIVERSE_DOMAIN_PROP_KEY), k -> null);
     int numGrpcChannels =
         Integer.parseInt(
             properties.getOrDefault(
@@ -303,6 +327,7 @@ final class ListenerConfig {
         .usePlainText(usePlainText)
         .setInstanceType(instanceType)
         .useClientCert(clientCertPath, clientKeyPath)
+        .universeDomain(universeDomain)
         .build();
   }
 
@@ -322,6 +347,7 @@ final class ListenerConfig {
     private InstanceType instanceType = InstanceType.CLOUD;
     private String clientCertPath;
     private String clientKeyPath;
+    @Nullable private String universeDomain;
 
     public Builder databaseUri(String databaseUri) {
       this.databaseUri = databaseUri;
@@ -371,6 +397,11 @@ final class ListenerConfig {
     public Builder useClientCert(String clientCertPath, String clientKeyPath) {
       this.clientCertPath = clientCertPath;
       this.clientKeyPath = clientKeyPath;
+      return this;
+    }
+
+    public Builder universeDomain(@Nullable String universeDomain) {
+      this.universeDomain = universeDomain;
       return this;
     }
 

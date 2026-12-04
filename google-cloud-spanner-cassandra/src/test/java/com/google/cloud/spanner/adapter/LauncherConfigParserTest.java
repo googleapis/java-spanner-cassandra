@@ -322,4 +322,87 @@ public class LauncherConfigParserTest {
     assertThat(config.getHostAddress()).isEqualTo(InetAddress.getByName("::1"));
     assertThat(config.getPort()).isEqualTo(8080);
   }
+
+  @Test
+  public void testParse_universeDomainAndNullDefaultSpannerEndpoint() throws Exception {
+    Map<String, String> properties = new HashMap<>();
+    properties.put("databaseUri", DEFAULT_DATABASE_URI);
+    properties.put("universeDomain", "tpc.example.com");
+
+    LauncherConfig fromProps = LauncherConfigParser.parse(properties);
+    assertThat(fromProps.getListeners()).hasSize(1);
+    ListenerConfig propListener = fromProps.getListeners().get(0);
+    assertThat(propListener.getUniverseDomain()).isEqualTo("tpc.example.com");
+    assertThat(propListener.getSpannerEndpoint()).isNull();
+
+    UserConfigs userConfigs =
+        new UserConfigs(
+            new GlobalClientConfigs(
+                null, true, null, null, null, null, null, null, "tpc.example.com"),
+            Collections.singletonList(
+                new ListenerConfigs(
+                    "listener_1",
+                    "127.0.0.1",
+                    9042,
+                    new SpannerConfigs(DEFAULT_DATABASE_URI, 4, null))));
+    LauncherConfig fromYaml = LauncherConfig.fromUserConfigs(userConfigs);
+    assertThat(fromYaml.getListeners()).hasSize(1);
+    ListenerConfig yamlListener = fromYaml.getListeners().get(0);
+    assertThat(yamlListener.getUniverseDomain()).isEqualTo("tpc.example.com");
+    assertThat(yamlListener.getSpannerEndpoint()).isNull();
+  }
+
+  @Test
+  public void testParse_blankSpannerEndpointThrowsIllegalArgumentException() {
+    for (String blank : Arrays.asList("", "   ")) {
+      Map<String, String> properties = new HashMap<>();
+      properties.put("databaseUri", DEFAULT_DATABASE_URI);
+      properties.put("spannerEndpoint", blank);
+      IllegalArgumentException propsException =
+          assertThrows(
+              IllegalArgumentException.class, () -> LauncherConfigParser.parse(properties));
+      assertThat(propsException.getMessage()).contains("spannerEndpoint");
+
+      UserConfigs userConfigs =
+          new UserConfigs(
+              new GlobalClientConfigs(blank, true, null),
+              Collections.singletonList(
+                  new ListenerConfigs(
+                      "listener_1",
+                      "127.0.0.1",
+                      9042,
+                      new SpannerConfigs(DEFAULT_DATABASE_URI, 4, null))));
+      IllegalArgumentException yamlException =
+          assertThrows(
+              IllegalArgumentException.class, () -> LauncherConfig.fromUserConfigs(userConfigs));
+      assertThat(yamlException.getMessage()).contains("spannerEndpoint");
+    }
+  }
+
+  @Test
+  public void testParse_blankOrWhitespaceUniverseDomainThrowsIllegalArgumentException() {
+    for (String invalid : Arrays.asList("", "   ", "tpc example.com")) {
+      Map<String, String> properties = new HashMap<>();
+      properties.put("databaseUri", DEFAULT_DATABASE_URI);
+      properties.put("universeDomain", invalid);
+      IllegalArgumentException propsException =
+          assertThrows(
+              IllegalArgumentException.class, () -> LauncherConfigParser.parse(properties));
+      assertThat(propsException.getMessage()).contains("universeDomain");
+
+      UserConfigs userConfigs =
+          new UserConfigs(
+              new GlobalClientConfigs(null, true, null, null, null, null, null, null, invalid),
+              Collections.singletonList(
+                  new ListenerConfigs(
+                      "listener_1",
+                      "127.0.0.1",
+                      9042,
+                      new SpannerConfigs(DEFAULT_DATABASE_URI, 4, null))));
+      IllegalArgumentException yamlException =
+          assertThrows(
+              IllegalArgumentException.class, () -> LauncherConfig.fromUserConfigs(userConfigs));
+      assertThat(yamlException.getMessage()).contains("universeDomain");
+    }
+  }
 }

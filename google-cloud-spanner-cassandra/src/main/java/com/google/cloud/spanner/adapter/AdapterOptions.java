@@ -27,12 +27,11 @@ import java.util.Optional;
 
 /** Options for creating the {@link Adapter}. */
 class AdapterOptions {
-  private static final String DEFAULT_SPANNER_ENDPOINT = "spanner.googleapis.com:443";
   private static final int DEFAULT_NUM_GRPC_CHANNELS = 4;
 
   /** Builder class for creating an instance of {@link AdapterOptions}. */
   static class Builder {
-    String spannerEndpoint = DEFAULT_SPANNER_ENDPOINT;
+    String spannerEndpoint = null;
     int tcpPort;
     InetAddress inetAddress = InetAddress.getLoopbackAddress();
     String databaseUri;
@@ -46,6 +45,7 @@ class AdapterOptions {
     private InstanceType instanceType = InstanceType.CLOUD;
     private String clientCertPath = null;
     private String clientKeyPath = null;
+    private String universeDomain = null;
 
     /** The Cloud Spanner endpoint. */
     Builder spannerEndpoint(String spannerEndpoint) {
@@ -131,6 +131,12 @@ class AdapterOptions {
       return this;
     }
 
+    /** (Optional) The Cloud universe domain. */
+    Builder universeDomain(String universeDomain) {
+      this.universeDomain = universeDomain;
+      return this;
+    }
+
     AdapterOptions build() {
       return new AdapterOptions(this);
     }
@@ -150,6 +156,7 @@ class AdapterOptions {
   private InstanceType instanceType;
   private String clientCertPath;
   private String clientKeyPath;
+  private String universeDomain;
 
   private AdapterOptions(Builder builder) {
     this.spannerEndpoint = builder.spannerEndpoint;
@@ -166,6 +173,7 @@ class AdapterOptions {
     this.instanceType = builder.instanceType;
     this.clientCertPath = builder.clientCertPath;
     this.clientKeyPath = builder.clientKeyPath;
+    this.universeDomain = builder.universeDomain;
   }
 
   static Builder newBuilder() {
@@ -230,5 +238,9 @@ class AdapterOptions {
 
   String getClientKeyPath() {
     return clientKeyPath;
+  }
+
+  String getUniverseDomain() {
+    return universeDomain;
   }
 }
