@@ -47,8 +47,8 @@ import com.datastax.oss.driver.internal.core.loadbalancing.DefaultLoadBalancingP
 import com.datastax.oss.driver.internal.core.metadata.DefaultEndPoint;
 import com.datastax.oss.driver.internal.core.metadata.DefaultNode;
 import com.google.api.gax.grpc.GrpcTransportChannel;
+import com.google.api.gax.grpc.InstantiatingGrpcChannelProvider;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
-import com.google.api.gax.rpc.TransportChannelProvider;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.NoCredentials;
 import com.google.cloud.spanner.adapter.SpannerCqlSessionBuilder.InstanceType;
@@ -1120,7 +1120,7 @@ public class SpannerCqlSessionBuilderTest {
                 .setBuiltInMetricsEnabled(true),
             new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
                 .setDatabaseUri(TEST_DATABASE_URI)
-                .setChannelProvider(mock(TransportChannelProvider.class))
+                .setChannelProvider(InstantiatingGrpcChannelProvider.newBuilder().build())
                 .setBuiltInMetricsEnabled(true),
             new SpannerCqlSessionBuilder(
                     mockProvider,
