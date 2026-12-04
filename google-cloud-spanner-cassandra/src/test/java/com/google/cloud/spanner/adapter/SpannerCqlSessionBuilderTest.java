@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -47,7 +48,9 @@ import com.datastax.oss.driver.internal.core.metadata.DefaultEndPoint;
 import com.datastax.oss.driver.internal.core.metadata.DefaultNode;
 import com.google.api.gax.grpc.GrpcTransportChannel;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
+import com.google.api.gax.rpc.TransportChannelProvider;
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.cloud.NoCredentials;
 import com.google.cloud.spanner.adapter.SpannerCqlSessionBuilder.InstanceType;
 import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsProvider;
 import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
@@ -1088,7 +1091,7 @@ public class SpannerCqlSessionBuilderTest {
         .thenReturn(mockRecorder);
 
     SpannerCqlSessionBuilder builder =
-        new SpannerCqlSessionBuilder(mockProvider)
+        new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
             .setDatabaseUri(TEST_DATABASE_URI)
             .setBuiltInMetricsEnabled(true);
 
@@ -1096,6 +1099,56 @@ public class SpannerCqlSessionBuilderTest {
         assertThrows(NullPointerException.class, builder::createAndStartAdapter);
     assertThat(thrown.getMessage()).contains("inetAddress");
     verify(mockRecorder, times(1)).close();
+  }
+
+  @Test
+  public void testCreateAndStartAdapter_disabledModesNeverCallMetricsProvider() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    List<SpannerCqlSessionBuilder> builders =
+        Arrays.asList(
+            new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+                .setDatabaseUri(TEST_DATABASE_URI)
+                .setUsePlainText(true)
+                .setBuiltInMetricsEnabled(true),
+            new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+                .setDatabaseUri(TEST_DATABASE_URI)
+                .setInstanceType(InstanceType.OMNI)
+                .setBuiltInMetricsEnabled(true),
+            new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+                .setDatabaseUri(TEST_DATABASE_URI)
+                .setGoogleCloudCredentials(NoCredentials.getInstance())
+                .setBuiltInMetricsEnabled(true),
+            new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+                .setDatabaseUri(TEST_DATABASE_URI)
+                .setChannelProvider(mock(TransportChannelProvider.class))
+                .setBuiltInMetricsEnabled(true),
+            new SpannerCqlSessionBuilder(
+                    mockProvider,
+                    Collections.singletonMap("SPANNER_EMULATOR_HOST", "localhost:9010")::get)
+                .setDatabaseUri(TEST_DATABASE_URI)
+                .setBuiltInMetricsEnabled(true),
+            new SpannerCqlSessionBuilder(mockProvider, Collections.<String, String>emptyMap()::get)
+                .setDatabaseUri(TEST_DATABASE_URI)
+                .setHost("staging-spanner.sandbox.googleapis.com:443")
+                .setBuiltInMetricsEnabled(true));
+
+    try (MockedStatic<AdapterClient> mockedStaticAdapterClient = mockStatic(AdapterClient.class);
+        MockedStatic<GoogleCredentials> mockedGoogleCredentials =
+            mockStatic(GoogleCredentials.class)) {
+      AdapterClient mockAdapterClient = mock(AdapterClient.class);
+      mockedGoogleCredentials.when(GoogleCredentials::getApplicationDefault).thenReturn(null);
+      mockedStaticAdapterClient
+          .when(() -> AdapterClient.create(any(AdapterSettings.class)))
+          .thenReturn(mockAdapterClient);
+      when(mockAdapterClient.createSession(any())).thenReturn(mock(Session.class));
+
+      for (SpannerCqlSessionBuilder b : builders) {
+        b.checkContactPoints();
+        b.createAndStartAdapter();
+        b.getAdapter().stop();
+      }
+    }
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
   }
 
   private static DefaultNode registerSingleContactPoint(

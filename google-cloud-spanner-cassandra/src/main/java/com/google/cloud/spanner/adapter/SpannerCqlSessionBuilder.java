@@ -34,8 +34,6 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Strings;
 import com.google.common.net.HostAndPort;
 import com.google.spanner.adapter.v1.DatabaseName;
-import io.opentelemetry.api.OpenTelemetry;
-import io.opentelemetry.api.common.Attributes;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -47,6 +45,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import javax.annotation.concurrent.NotThreadSafe;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -73,6 +72,7 @@ public final class SpannerCqlSessionBuilder
 
   private static final Logger LOG = LoggerFactory.getLogger(SpannerCqlSessionBuilder.class);
   private final BuiltInMetricsProvider builtInMetricsProvider;
+  private final Function<String, String> envProvider;
   private static final int DEFAULT_PORT = 0;
   private static final int DEFAULT_NUM_GRPC_CHANNELS = 4;
   private static final int LARGEST_MAX_COMMIT_DELAY_MILLIS = 500;
@@ -103,12 +103,14 @@ public final class SpannerCqlSessionBuilder
   private String clientKeyPath = null;
 
   public SpannerCqlSessionBuilder() {
-    this(BuiltInMetricsProvider.INSTANCE);
+    this(BuiltInMetricsProvider.INSTANCE, System::getenv);
   }
 
   @VisibleForTesting
-  SpannerCqlSessionBuilder(BuiltInMetricsProvider builtInMetricsProvider) {
+  SpannerCqlSessionBuilder(
+      BuiltInMetricsProvider builtInMetricsProvider, Function<String, String> envProvider) {
     this.builtInMetricsProvider = builtInMetricsProvider;
+    this.envProvider = envProvider;
   }
 
   /**
@@ -330,7 +332,7 @@ public final class SpannerCqlSessionBuilder
 
   private void checkAndSetupHost() {
     if (host == null) {
-      final String env_var_endpoint = System.getenv(ENV_VAR_SPANNER_ENDPOINT);
+      final String env_var_endpoint = envProvider.apply(ENV_VAR_SPANNER_ENDPOINT);
       host = env_var_endpoint != null ? env_var_endpoint : DEFAULT_SPANNER_ENDPOINT;
     }
   }
@@ -522,14 +524,16 @@ public final class SpannerCqlSessionBuilder
     }
     DatabaseName databaseName = DatabaseName.parse(databaseUri);
     BuiltInMetricsRecorder metricsRecorder =
-        enableBuiltInMetrics
-            ? builtInMetricsProvider.createMetricsRecorder(
-                databaseName.getProject(),
-                databaseName.getInstance(),
-                databaseName.getDatabase(),
-                credentials,
-                null)
-            : new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
+        BuiltInMetricsSupport.createMetricsRecorder(
+            builtInMetricsProvider,
+            enableBuiltInMetrics,
+            databaseName,
+            credentials,
+            host,
+            usePlainText,
+            instanceType,
+            channelProvider,
+            envProvider);
 
     try {
       AdapterOptions adapterOptions =

@@ -20,8 +20,6 @@ import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsProvider;
 import com.google.cloud.spanner.adapter.metrics.BuiltInMetricsRecorder;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.spanner.adapter.v1.DatabaseName;
-import io.opentelemetry.api.OpenTelemetry;
-import io.opentelemetry.api.common.Attributes;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.time.Duration;
@@ -101,6 +99,7 @@ public class Launcher {
   private static final String SPANNER_OMNI_ID = "default";
   private final AdapterFactory adapterFactory;
   private final BuiltInMetricsProvider builtInMetricsProvider;
+  private final Function<String, String> envProvider;
   private final List<Adapter> adapters = new ArrayList<>();
   private HealthCheckServer healthCheckServer;
 
@@ -124,13 +123,17 @@ public class Launcher {
   }
 
   public Launcher(AdapterFactory adapterFactory) {
-    this(adapterFactory, BuiltInMetricsProvider.INSTANCE);
+    this(adapterFactory, BuiltInMetricsProvider.INSTANCE, System::getenv);
   }
 
   @VisibleForTesting
-  Launcher(AdapterFactory adapterFactory, BuiltInMetricsProvider builtInMetricsProvider) {
+  Launcher(
+      AdapterFactory adapterFactory,
+      BuiltInMetricsProvider builtInMetricsProvider,
+      Function<String, String> envProvider) {
     this.adapterFactory = adapterFactory;
     this.builtInMetricsProvider = builtInMetricsProvider;
+    this.envProvider = envProvider;
   }
 
   public static void main(String[] args) throws Exception {
@@ -243,19 +246,6 @@ public class Launcher {
     return opBuilder.build();
   }
 
-  private BuiltInMetricsRecorder createMetricsRecorder(
-      boolean enableBuiltInMetrics, DatabaseName databaseName) {
-    if (!enableBuiltInMetrics) {
-      return new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
-    }
-    return builtInMetricsProvider.createMetricsRecorder(
-        databaseName.getProject(),
-        databaseName.getInstance(),
-        databaseName.getDatabase(),
-        null,
-        null);
-  }
-
   private DatabaseName resolveDatabaseName(ListenerConfig config) {
     String uriOrId = config.getDatabaseUri();
 
@@ -286,7 +276,16 @@ public class Launcher {
 
     final DatabaseName databaseName = resolveDatabaseName(config);
     final BuiltInMetricsRecorder metricsRecorder =
-        createMetricsRecorder(config.isEnableBuiltInMetrics(), databaseName);
+        BuiltInMetricsSupport.createMetricsRecorder(
+            builtInMetricsProvider,
+            config.isEnableBuiltInMetrics(),
+            databaseName,
+            null,
+            config.getSpannerEndpoint(),
+            config.usePlainText(),
+            config.getInstanceType(),
+            null,
+            envProvider);
     try {
       final AdapterOptions options = buildAdapterOptions(config, metricsRecorder);
 

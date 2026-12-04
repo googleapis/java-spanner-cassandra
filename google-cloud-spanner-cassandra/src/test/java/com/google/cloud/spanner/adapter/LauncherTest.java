@@ -45,6 +45,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.After;
@@ -78,7 +79,9 @@ public class LauncherTest {
     lenient()
         .when(mockMetricsProvider.createMetricsRecorder(any(), any(), any(), any(), any()))
         .thenReturn(new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty()));
-    launcher = new Launcher(mockAdapterFactory, mockMetricsProvider);
+    launcher =
+        new Launcher(
+            mockAdapterFactory, mockMetricsProvider, Collections.<String, String>emptyMap()::get);
     when(mockAdapterFactory.createAdapter(any())).thenReturn(mockAdapter);
     when(mockAdapterFactory.createHealthCheckServer(any(), anyInt()))
         .thenReturn(mockHealthCheckServer);
@@ -381,7 +384,8 @@ public class LauncherTest {
     doThrow(new IllegalStateException("Adapter was never started!")).when(failingAdapter).stop();
     when(mockAdapterFactory.createAdapter(any())).thenReturn(failingAdapter, healthyAdapter);
 
-    Launcher customLauncher = new Launcher(mockAdapterFactory, mockProvider);
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
     UserConfigs userConfigs =
         new UserConfigs(
             new GlobalClientConfigs(null, true, null),
@@ -405,5 +409,67 @@ public class LauncherTest {
     assertThat(thrown.getMessage()).contains("One or more adapters failed to start");
     verify(failingRecorder, times(1)).close();
     verify(healthyAdapter, times(1)).stop();
+  }
+
+  @Test
+  public void testRun_builtInMetricsDisabledModes_neverCallsMetricsProvider() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    String plainTextYaml =
+        getClass().getClassLoader().getResource("valid-useplaintext-config.yaml").getFile();
+    Launcher plainTextLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+
+    plainTextLauncher.run(
+        LauncherConfigParser.parse(Collections.singletonMap("configFilePath", plainTextYaml)));
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testRun_omniMode_neverCallsMetricsProvider() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+    Map<String, String> omniProps = new HashMap<>();
+    omniProps.put("databaseUri", DEFAULT_DATABASE_URI);
+    omniProps.put("enableBuiltInMetrics", "true");
+    omniProps.put("spannerEndpoint", "localhost:15000");
+    omniProps.put("instanceType", "omni");
+
+    customLauncher.run(LauncherConfig.fromProperties(omniProps));
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testRun_emulatorMode_neverCallsMetricsProvider() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    Launcher emulatorLauncher =
+        new Launcher(
+            mockAdapterFactory,
+            mockProvider,
+            Collections.singletonMap("SPANNER_EMULATOR_HOST", "localhost:9010")::get);
+    Map<String, String> emuProps = new HashMap<>();
+    emuProps.put("databaseUri", DEFAULT_DATABASE_URI);
+    emuProps.put("enableBuiltInMetrics", "true");
+
+    emulatorLauncher.run(LauncherConfig.fromProperties(emuProps));
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testRun_customSpannerEndpoint_neverCallsMetricsProvider() throws Exception {
+    BuiltInMetricsProvider mockProvider = mock(BuiltInMetricsProvider.class);
+    Launcher customLauncher =
+        new Launcher(mockAdapterFactory, mockProvider, Collections.<String, String>emptyMap()::get);
+    Map<String, String> customProps = new HashMap<>();
+    customProps.put("databaseUri", DEFAULT_DATABASE_URI);
+    customProps.put("enableBuiltInMetrics", "true");
+    customProps.put("spannerEndpoint", "staging-spanner.sandbox.googleapis.com:443");
+
+    customLauncher.run(LauncherConfig.fromProperties(customProps));
+
+    verify(mockProvider, never()).createMetricsRecorder(any(), any(), any(), any(), any());
   }
 }
