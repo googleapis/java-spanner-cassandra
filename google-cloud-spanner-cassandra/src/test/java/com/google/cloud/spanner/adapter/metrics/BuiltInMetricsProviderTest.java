@@ -58,9 +58,12 @@ import io.opentelemetry.sdk.metrics.data.AggregationTemporality;
 import io.opentelemetry.sdk.metrics.data.MetricData;
 import io.opentelemetry.sdk.metrics.export.MetricExporter;
 import java.io.IOException;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -152,7 +155,7 @@ public class BuiltInMetricsProviderTest {
 
   @Test
   public void testBuildMetricServiceSettings_preservesCustomCredentials() throws Exception {
-    Credentials customCreds = mock(Credentials.class);
+    Credentials customCreds = new StubCredentials();
 
     MetricServiceSettings customSettings =
         BuiltInMetricsProvider.INSTANCE.buildMetricServiceSettings(customCreds, null);
@@ -206,7 +209,7 @@ public class BuiltInMetricsProviderTest {
             },
             100L);
     assertEquals(0, gcpAttributeCalls.get());
-    Credentials creds = mock(Credentials.class);
+    Credentials creds = GoogleCredentials.create(new AccessToken("test-token", null));
 
     BuiltInMetricsRecorder recorder1 =
         provider.createMetricsRecorder("project-1", "instance-1", "db-1", creds, "tpc.example.com");
@@ -271,7 +274,11 @@ public class BuiltInMetricsProviderTest {
             config -> new StubMetricExporter(blockingShutdownCalls, true), Attributes::empty, 100L);
     BuiltInMetricsRecorder blockingRecorder =
         blockingProvider.createMetricsRecorder(
-            "test-project", "test-instance", "test-db", mock(Credentials.class), null);
+            "test-project",
+            "test-instance",
+            "test-db",
+            GoogleCredentials.create(new AccessToken("test-token", null)),
+            null);
 
     long startNanos = System.nanoTime();
     blockingRecorder.close();
@@ -306,7 +313,11 @@ public class BuiltInMetricsProviderTest {
     exported.clear();
     BuiltInMetricsRecorder recorder =
         provider.createMetricsRecorder(
-            "test-project", "test-instance", "test-db", mock(Credentials.class), null);
+            "test-project",
+            "test-instance",
+            "test-db",
+            GoogleCredentials.create(new AccessToken("test-token", null)),
+            null);
     try {
       recorder.recordOperationCount(1L);
       recorder.getMeterProvider().forceFlush().join(5, TimeUnit.SECONDS);
@@ -436,7 +447,11 @@ public class BuiltInMetricsProviderTest {
             IllegalStateException.class,
             () ->
                 provider.createMetricsRecorder(
-                    "test-project", "test-instance", "test-db", mock(Credentials.class), null));
+                    "test-project",
+                    "test-instance",
+                    "test-db",
+                    GoogleCredentials.create(new AccessToken("test-token", null)),
+                    null));
     assertEquals("GCP detection failure", thrown.getMessage());
   }
 
@@ -520,5 +535,30 @@ public class BuiltInMetricsProviderTest {
     public AggregationTemporality getAggregationTemporality(InstrumentType instrumentType) {
       return AggregationTemporality.CUMULATIVE;
     }
+  }
+
+  private static final class StubCredentials extends Credentials {
+    @Override
+    public String getAuthenticationType() {
+      return "Stub";
+    }
+
+    @Override
+    public Map<String, List<String>> getRequestMetadata(URI uri) {
+      return Collections.emptyMap();
+    }
+
+    @Override
+    public boolean hasRequestMetadata() {
+      return false;
+    }
+
+    @Override
+    public boolean hasRequestMetadataOnly() {
+      return false;
+    }
+
+    @Override
+    public void refresh() {}
   }
 }
