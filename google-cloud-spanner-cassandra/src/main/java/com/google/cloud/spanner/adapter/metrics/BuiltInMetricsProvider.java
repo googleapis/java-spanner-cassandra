@@ -84,7 +84,7 @@ public final class BuiltInMetricsProvider {
   private final long shutdownTimeoutMillis;
   private final Object gcpAttributesLock = new Object();
 
-  private volatile Attributes cachedGcpAttributes;
+  private Attributes cachedGcpAttributes;
   private OpenTelemetry openTelemetry;
 
   private BuiltInMetricsProvider() {
