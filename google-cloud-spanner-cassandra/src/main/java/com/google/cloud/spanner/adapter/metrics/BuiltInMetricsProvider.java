@@ -27,7 +27,13 @@ import static com.google.cloud.spanner.adapter.metrics.BuiltInMetricsConstant.PR
 import static com.google.cloud.spanner.adapter.metrics.BuiltInMetricsConstant.STATUS_KEY;
 
 import com.google.api.core.InternalApi;
+import com.google.api.gax.core.FixedCredentialsProvider;
 import com.google.api.gax.core.GaxProperties;
+import com.google.auth.Credentials;
+import com.google.auth.oauth2.GoogleCredentials;
+import com.google.cloud.NoCredentials;
+import com.google.cloud.monitoring.v3.MetricServiceSettings;
+import com.google.cloud.monitoring.v3.stub.MetricServiceStubSettings;
 import com.google.cloud.opentelemetry.metric.GoogleCloudMetricExporter;
 import com.google.cloud.opentelemetry.metric.MetricConfiguration;
 import com.google.cloud.opentelemetry.metric.MonitoredResourceDescription;
@@ -46,6 +52,7 @@ import io.opentelemetry.sdk.metrics.SdkMeterProviderBuilder;
 import io.opentelemetry.sdk.metrics.export.MetricExporter;
 import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader;
 import io.opentelemetry.sdk.resources.Resource;
+import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
@@ -54,6 +61,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import javax.annotation.Nullable;
 
 /** Collects and publishes current values to Google metrics exporter. */
 public final class BuiltInMetricsProvider {
@@ -98,16 +106,38 @@ public final class BuiltInMetricsProvider {
 
   /**
    * Creates a {@link BuiltInMetricsRecorder} backed by a dedicated per-adapter {@link
-   * SdkMeterProvider}.
+   * SdkMeterProvider} configured with the caller's credentials and resolved universe domain.
    *
    * <p>Each adapter receives a fresh {@code client_uid} and derived {@code client_hash} so parallel
-   * adapters in the same JVM never collide on Cloud Monitoring time series.
+   * adapters in the same JVM never collide on Cloud Monitoring time series. Returns a no-op
+   * recorder if {@link NoCredentials} is supplied or {@link MetricServiceSettings} cannot be built.
    */
   @InternalApi
   public BuiltInMetricsRecorder createMetricsRecorder(
-      String projectId, String instanceId, String databaseId) {
+      String projectId,
+      String instanceId,
+      String databaseId,
+      @Nullable Credentials credentials,
+      @Nullable String universeDomain) {
+    if (credentials instanceof NoCredentials) {
+      logger.log(Level.WARNING, "Built-in metrics are disabled when NoCredentials is configured.");
+      return createNoopRecorder();
+    }
+
+    final MetricServiceSettings metricServiceSettings;
+    try {
+      metricServiceSettings = buildMetricServiceSettings(credentials, universeDomain);
+    } catch (IOException e) {
+      logger.log(
+          Level.WARNING,
+          "Failed to initialize MetricServiceSettings for built-in metrics; disabling metrics.",
+          e);
+      return createNoopRecorder();
+    }
+
     String clientUid = generateUniqueTaskValue();
-    SdkMeterProvider sdkMeterProvider = buildSdkMeterProvider(projectId, instanceId, clientUid);
+    SdkMeterProvider sdkMeterProvider =
+        buildSdkMeterProvider(projectId, instanceId, metricServiceSettings, clientUid);
     OpenTelemetry adapterOpenTelemetry =
         OpenTelemetrySdk.builder().setMeterProvider(sdkMeterProvider).build();
     Attributes defaultAttributes = createDefaultAttributes(databaseId, clientUid);
@@ -115,16 +145,32 @@ public final class BuiltInMetricsProvider {
         adapterOpenTelemetry, defaultAttributes, sdkMeterProvider, shutdownTimeoutMillis);
   }
 
-  /** Legacy singleton factory retained for binary compatibility. */
+  /**
+   * Legacy singleton factory retained for binary compatibility. Uses GAX {@link
+   * MetricServiceSettings} (resolving {@code GOOGLE_CLOUD_UNIVERSE_DOMAIN} or defaulting to {@code
+   * googleapis.com}) instead of a hardcoded endpoint.
+   */
   public synchronized OpenTelemetry getOrCreateOpenTelemetry(String projectId, String instanceId) {
     if (this.openTelemetry != null) {
       return this.openTelemetry;
     }
 
+    final MetricServiceSettings metricServiceSettings;
+    try {
+      metricServiceSettings = buildMetricServiceSettings(null, null);
+    } catch (IOException e) {
+      logger.log(
+          Level.WARNING,
+          "Failed to initialize MetricServiceSettings for legacy built-in metrics; returning"
+              + " no-op OpenTelemetry.",
+          e);
+      return OpenTelemetry.noop();
+    }
+
     // Seed with getDefaultTaskValue() so legacy createDefaultAttributes(databaseId) preserves
     // client_hash == generateClientHash(client_uid).
     SdkMeterProvider sdkMeterProvider =
-        buildSdkMeterProvider(projectId, instanceId, getDefaultTaskValue());
+        buildSdkMeterProvider(projectId, instanceId, metricServiceSettings, getDefaultTaskValue());
     this.openTelemetry = OpenTelemetrySdk.builder().setMeterProvider(sdkMeterProvider).build();
     Runtime.getRuntime().addShutdownHook(new Thread(sdkMeterProvider::close));
     return this.openTelemetry;
@@ -132,6 +178,39 @@ public final class BuiltInMetricsProvider {
 
   public Attributes createDefaultAttributes(String databaseId) {
     return createDefaultAttributes(databaseId, getDefaultTaskValue());
+  }
+
+  /**
+   * Builds GAX {@link MetricServiceSettings} without hardcoding an endpoint so GAX derives {@code
+   * monitoring.<universeDomain>:443} from {@code universeDomain}, {@code
+   * GOOGLE_CLOUD_UNIVERSE_DOMAIN}, or {@code googleapis.com}.
+   */
+  @VisibleForTesting
+  MetricServiceSettings buildMetricServiceSettings(
+      @Nullable Credentials credentials, @Nullable String universeDomain) throws IOException {
+    MetricServiceSettings.Builder settingsBuilder = MetricServiceSettings.newBuilder();
+    if (universeDomain != null) {
+      settingsBuilder.setUniverseDomain(universeDomain);
+    }
+    if (credentials != null) {
+      Credentials scopedCredentials = credentials;
+      if (credentials instanceof GoogleCredentials
+          && ((GoogleCredentials) credentials).createScopedRequired()) {
+        scopedCredentials =
+            ((GoogleCredentials) credentials)
+                .createScoped(MetricServiceStubSettings.getDefaultServiceScopes());
+      }
+      settingsBuilder.setCredentialsProvider(FixedCredentialsProvider.create(scopedCredentials));
+    }
+    // Bound CreateMetricDescriptor and CreateServiceTimeSeries to exporter-metrics's default
+    // no-retry deadline when MetricConfiguration.getMetricServiceSettings() is supplied explicitly.
+    settingsBuilder
+        .createMetricDescriptorSettings()
+        .setSimpleTimeoutNoRetriesDuration(MetricConfiguration.DEFAULT_DEADLINE);
+    settingsBuilder
+        .createServiceTimeSeriesSettings()
+        .setSimpleTimeoutNoRetriesDuration(MetricConfiguration.DEFAULT_DEADLINE);
+    return settingsBuilder.build();
   }
 
   private Attributes createResourceAttributes(
@@ -160,17 +239,23 @@ public final class BuiltInMetricsProvider {
   }
 
   private SdkMeterProvider buildSdkMeterProvider(
-      String projectId, String instanceId, String clientUid) {
+      String projectId,
+      String instanceId,
+      MetricServiceSettings metricServiceSettings,
+      String clientUid) {
     MonitoredResourceDescription monitoredResourceDescription =
         new MonitoredResourceDescription(
             BuiltInMetricsConstant.SPANNER_RESOURCE_TYPE, MONITORED_RESOURCE_LABELS);
 
+    // Pass MetricServiceSettings directly because MetricConfiguration lacks universeDomain
+    // support and eagerly calls GoogleCredentials.getApplicationDefault() when credentials are
+    // null.
     MetricConfiguration metricConfiguration =
         MetricConfiguration.builder()
             .setProjectId(projectId)
             .setMonitoredResourceDescription(monitoredResourceDescription)
             .setInstrumentationLibraryLabelsEnabled(false)
-            .setMetricServiceEndpoint("monitoring.googleapis.com:443")
+            .setMetricServiceSettings(metricServiceSettings)
             .setPrefix(BuiltInMetricsConstant.METER_NAME)
             .setUseServiceTimeSeries(true)
             .setResourceAttributesFilter(MetricConfiguration.NO_RESOURCE_ATTRIBUTES)
@@ -202,6 +287,10 @@ public final class BuiltInMetricsProvider {
       }
       return cachedGcpAttributes;
     }
+  }
+
+  private static BuiltInMetricsRecorder createNoopRecorder() {
+    return new BuiltInMetricsRecorder(OpenTelemetry.noop(), Attributes.empty());
   }
 
   /**
@@ -245,11 +334,8 @@ public final class BuiltInMetricsProvider {
   }
 
   /**
-   * Generates a unique identifier for the Client_uid metric field. The identifier is composed of a
-   * UUID, the process ID (PID), and the hostname.
-   *
-   * <p>For Java 9 and later, the PID is obtained using the ProcessHandle API. For Java 8, the PID
-   * is extracted from ManagementFactory.getRuntimeMXBean().getName().
+   * Returns the JVM-wide cached {@code client_uid} value used by the legacy singleton methods
+   * ({@link #getOrCreateOpenTelemetry} and {@link #createDefaultAttributes(String)}).
    *
    * @return A unique identifier string in the format UUID@PID@hostname
    */
