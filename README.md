@@ -3,7 +3,7 @@
 ## Current Released Version
 
 <!--- {x-version-update-start:google-cloud-spanner-cassandra:released} -->
-Version `2.0.0`
+Version `2.0.1`
 <!--- {x-version-update-end} -->
 
 ## Introduction
@@ -84,7 +84,7 @@ For Java applications already using the `cassandra-java-driver` library, integra
     <dependency>
         <groupId>com.google.cloud</groupId>
         <artifactId>google-cloud-spanner-cassandra</artifactId>
-        <version>2.0.0</version>
+        <version>2.0.1</version>
     </dependency>
     ```
     <!-- [END spanner_cassandra_maven_dependency] -->
@@ -96,7 +96,7 @@ For Java applications already using the `cassandra-java-driver` library, integra
     <!-- [START spanner_cassandra_gradle_dependency] -->
     ```gradle
     dependencies {
-        implementation 'com.google.cloud:google-cloud-spanner-cassandra:2.0.0'
+        implementation 'com.google.cloud:google-cloud-spanner-cassandra:2.0.1'
     }
     ```
     <!-- [END spanner_cassandra_gradle_dependency] -->

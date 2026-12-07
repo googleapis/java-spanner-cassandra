@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.0.1](https://github.com/googleapis/java-spanner-cassandra/compare/v2.0.0...v2.0.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* Add universeDomain support and remove hardcoded spanner.googleapis.com endpoint ([#443](https://github.com/googleapis/java-spanner-cassandra/issues/443)) ([89ee0a5](https://github.com/googleapis/java-spanner-cassandra/commit/89ee0a547b5486c4825ca581ca95431de8f8d029))
+* Disable built-in metrics for unsupported and custom-endpoint modes ([#442](https://github.com/googleapis/java-spanner-cassandra/issues/442)) ([89ee0a5](https://github.com/googleapis/java-spanner-cassandra/commit/89ee0a547b5486c4825ca581ca95431de8f8d029))
+* Propagate credentials and remove hardcoded monitoring.googleapis.com endpoint ([#441](https://github.com/googleapis/java-spanner-cassandra/issues/441)) ([89ee0a5](https://github.com/googleapis/java-spanner-cassandra/commit/89ee0a547b5486c4825ca581ca95431de8f8d029))
+* Use per-adapter SdkMeterProvider with bounded lifecycle cleanup ([#440](https://github.com/googleapis/java-spanner-cassandra/issues/440)) ([89ee0a5](https://github.com/googleapis/java-spanner-cassandra/commit/89ee0a547b5486c4825ca581ca95431de8f8d029))
+
+
+### Dependencies
+
+* Update dependencies ([#444](https://github.com/googleapis/java-spanner-cassandra/issues/444)) ([edc8cf9](https://github.com/googleapis/java-spanner-cassandra/commit/edc8cf94f9ddfd94dbad73e11568f1bdd8ecb7fe))
+
 ## [2.0.0](https://github.com/googleapis/java-spanner-cassandra/compare/v1.2.0...v2.0.0) (2026-11-20)
 
 
