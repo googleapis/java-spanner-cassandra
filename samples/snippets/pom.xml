@@ -44,7 +44,7 @@
         <dependency>
             <groupId>com.google.protobuf</groupId>
             <artifactId>protobuf-java</artifactId>
-        <version>4.36.2</version> </dependency>    
+        <version>4.37.0</version> </dependency>    
     </dependencies>
 
     <build>
