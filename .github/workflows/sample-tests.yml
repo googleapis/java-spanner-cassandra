@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
-          java-version: 8
+          java-version: 27
       - name: Install project # remove after release version of google-cloud-spanner-cassandra is on Maven Central
         run: mvn --quiet --batch-mode install -DskipTests
       - name: Run sample tests
